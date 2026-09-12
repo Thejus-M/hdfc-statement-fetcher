@@ -59,11 +59,12 @@ not one.
 
 ## If a fetch finds 0 rows
 
-The table selectors in `src/fetch_savings.py` / `src/fetch_creditcard.py`
-are a best guess at HDFC's current markup. If a run reports 0 rows, it
-also dumps the rendered page to `output/debug_savings.html` (or
+The selectors in `src/fetch_savings.py` / `src/fetch_creditcard.py` are
+confirmed working against a real, live, logged-in HDFC session (not a
+guess). If a run still reports 0 rows, HDFC likely changed its markup —
+it also dumps the rendered page to `output/debug_savings.html` (or
 `debug_creditcard.html`) — open that file, find the real row markup, and
-adjust the `SELECTORS` dict at the top of the relevant script.
+adjust `ROW_SELECTOR` / `_extract_row()` in the relevant script.
 
 ## Tests
 
@@ -79,10 +80,15 @@ adjust the `SELECTORS` dict at the top of the relevant script.
 
 ## Status / known gaps
 
-- Real HDFC table selectors are unverified until run against the live,
-  logged-in site (see "If a fetch finds 0 rows" above).
-- `last4` (last 4 digits of the account/card) isn't scraped yet — left
-  blank; will be filled in once the account/card label markup is known.
+- Confirmed working end-to-end against a real, live, logged-in HDFC
+  session: login, both statement pages, row extraction, date/amount
+  parsing, CSV/JSON export.
+- Credit card `last4` is scraped from the card number on the Overview
+  page. Savings account `last4` is **not** scraped yet — not present on
+  the transactions list page itself; left blank.
+- Credit card fetch only covers the "Recent Transactions" panel on the
+  Overview page (last ~5) — full statement history would need clicking
+  "View All Transactions" or the "Past Statements" tab, not done yet.
 - Credentials: none stored (QR login). If password-based login is ever
   needed instead, revisit secure storage (OS keyring) rather than `.env`.
 - Wiring this output into the `omarchy-transactions` widget's data source
