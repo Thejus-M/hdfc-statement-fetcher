@@ -1,5 +1,12 @@
 """Scrapes the savings/current account transaction table.
 
+IMPORTANT: this never calls page.goto() on an authenticated page. HDFC's
+NetBanking force-logs-out on any full navigation/reload after login (its
+own error page says so verbatim: "You are logged out because refresh/back
+button is disabled on NetBanking!") — confirmed from a real captured debug
+dump. So the caller (main.py) must get the user to click into this page
+themselves first; this function only reads whatever is already on screen.
+
 Selectors are a best guess at typical Angular Material table markup. If
 they miss (find 0 rows), the rendered HTML is dumped to
 output/debug_savings.html and an empty list is returned — check that file
@@ -25,15 +32,10 @@ _ACCOUNT_ID_RE = re.compile(r"selectedAccount=([0-9a-fA-F-]+)")
 
 
 def fetch_savings_rows(page: Page) -> list[dict]:
-    if config.SAVINGS_ACCOUNT_ID:
-        url = f"{config.SAVINGS_URL};selectedAccount={config.SAVINGS_ACCOUNT_ID}/list"
-        page.goto(url)
-    else:
-        # No account id configured yet — go to the bare page and let the SPA
-        # pick/show a default account, then read the id back out of the URL
-        # it lands on and save it to .env for next time.
-        page.goto(config.SAVINGS_URL)
-    page.wait_for_timeout(2000)  # let the SPA fetch + render the table
+    """Scrapes whatever transaction table is currently visible on `page`.
+    Caller must have already navigated there via a real in-app click.
+    """
+    page.wait_for_timeout(1000)  # let any in-flight XHR finish rendering
 
     if not config.SAVINGS_ACCOUNT_ID:
         match = _ACCOUNT_ID_RE.search(page.url)

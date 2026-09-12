@@ -32,13 +32,30 @@ cp .env.example .env   # edit HDFC_SAVINGS_ACCOUNT_ID if you use more than one a
 
 - First run: a browser window opens on the HDFC login page. Scan the QR
   code, wait for your dashboard to load, press Enter in the terminal.
-- The script then visits the savings/current statement page and the
-  credit card statement page, scrapes each transaction table, and writes:
+- The script then asks you to **click into** the savings/current statement
+  page yourself, press Enter, then click into the credit card statement
+  page and press Enter again. It never navigates those pages itself — see
+  "Why the script never navigates for you" below. Once you confirm each
+  page, it scrapes the transaction table and writes:
   - `output/hdfc_savings.csv`
   - `output/hdfc_creditcard.csv`
   - `output/hdfc_transactions.json` (combined)
 - Later runs reuse the saved session and skip the QR step, unless it has
   expired (you'll be walked through scanning again).
+
+## Why the script never navigates for you
+
+HDFC's NetBanking force-logs-out on any full page navigation/reload after
+login — confirmed from a real captured page, which literally says:
+
+> You are logged out because refresh/back button is disabled on NetBanking!
+
+So `fetch_savings.py`/`fetch_creditcard.py` never call `page.goto()` on an
+authenticated page. Instead, `main.py` pauses and asks *you* to click into
+each statement page yourself (normal in-app navigation, which HDFC's SPA
+router handles fine), then scrapes whatever's already on screen once you
+confirm. This is why the flow has two "press Enter" pauses after login,
+not one.
 
 ## If a fetch finds 0 rows
 

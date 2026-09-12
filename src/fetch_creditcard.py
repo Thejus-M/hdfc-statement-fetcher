@@ -1,5 +1,5 @@
-"""Scrapes the credit card statement table. Same shape/fallback as
-fetch_savings.py — see its docstring.
+"""Scrapes the credit card statement table. Same no-goto()/manual-click
+approach as fetch_savings.py — see its docstring for why.
 """
 from __future__ import annotations
 
@@ -17,8 +17,11 @@ SELECTORS = {
 
 
 def fetch_creditcard_rows(page: Page) -> list[dict]:
-    page.goto(config.CREDITCARD_URL)
-    page.wait_for_timeout(2000)
+    """Scrapes whatever credit card statement table is currently visible
+    on `page`. Caller must have already navigated there via a real in-app
+    click — never page.goto() here (see fetch_savings.py docstring).
+    """
+    page.wait_for_timeout(1000)  # let any in-flight XHR finish rendering
 
     rows = page.locator(SELECTORS["row"])
     count = rows.count()
