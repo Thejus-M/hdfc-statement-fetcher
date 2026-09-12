@@ -8,7 +8,7 @@ from __future__ import annotations
 from playwright.sync_api import sync_playwright
 
 from . import config, export
-from .fetch_creditcard import fetch_creditcard_rows
+from .fetch_creditcard import fetch_card_last4, fetch_creditcard_rows
 from .fetch_savings import fetch_savings_rows
 from .login import ensure_logged_in
 from .parse_rows import normalize_row
@@ -30,8 +30,8 @@ def run() -> None:
         print(f"(the transaction list should be visible — around {config.SAVINGS_URL}).")
         input("Press Enter once it's on screen... ")
 
-        # TODO: last4 isn't scraped from the page yet (selector unknown until
-        # a real run) — filled in once we see the account/card label markup.
+        # TODO: savings account last4 isn't scraped yet — not found on the
+        # transactions list page; would need a different page/selector.
         print("\nReading savings/current statement...")
         savings_raw = fetch_savings_rows(page)
         savings_rows = [
@@ -44,8 +44,11 @@ def run() -> None:
         input("Press Enter once it's on screen... ")
 
         print("\nReading credit card statement...")
+        cc_last4 = fetch_card_last4(page)
         cc_raw = fetch_creditcard_rows(page)
-        cc_rows = [normalize_row(**r, account_type="credit", last4="") for r in cc_raw]
+        cc_rows = [
+            normalize_row(**r, account_type="credit", last4=cc_last4) for r in cc_raw
+        ]
         print(f"  -> {len(cc_rows)} rows")
 
         context.close()

@@ -16,10 +16,18 @@ from datetime import datetime
 # HDFC statement dates seen in the wild come in a few formats; try each.
 _DATE_FORMATS = ["%d %b %Y", "%d/%m/%Y", "%d-%m-%Y", "%d %B %Y", "%Y-%m-%d"]
 
+# HDFC's real UI spells September as "Sept" (4 letters), not the standard
+# 3-letter "%b" abbreviation Python expects — confirmed from a live page
+# ("12 Sept 2026"). Normalize before matching rather than adding a whole
+# extra format just for one month.
+_MONTH_FIXUPS = {"Sept": "Sep"}
+
 
 def parse_date(text: str) -> str:
-    """'01 Sep 2026' / '01/09/2026' / '01-09-2026' -> '2026-09-01'."""
+    """'01 Sep 2026' / '01 Sept 2026' / '01/09/2026' / '01-09-2026' -> '2026-09-01'."""
     cleaned = text.strip()
+    for wrong, right in _MONTH_FIXUPS.items():
+        cleaned = re.sub(rf"\b{wrong}\b", right, cleaned, flags=re.IGNORECASE)
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")

@@ -13,6 +13,11 @@ def test_parse_date_formats():
     assert parse_date("2026-09-01") == "2026-09-01"
 
 
+def test_parse_date_hdfc_sept_quirk():
+    # HDFC's real UI spells September "Sept" (4 letters), confirmed live.
+    assert parse_date("12 Sept 2026") == "2026-09-12"
+
+
 def test_parse_amount_debit_credit_markers():
     assert parse_amount("1,234.56", "Dr") == -1234.56
     assert parse_amount("1,234.56", "Cr") == 1234.56
