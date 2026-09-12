@@ -15,9 +15,11 @@ terminal once you're on your dashboard, and the session is saved to
 
 ## Setup
 
+Uses [`uv`](https://docs.astral.sh/uv/) for the virtualenv and package installs.
+
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+uv venv .venv
+uv pip install -r requirements.txt --python .venv/bin/python
 .venv/bin/playwright install chromium
 cp .env.example .env   # edit HDFC_SAVINGS_ACCOUNT_ID if you use more than one account
 ```
