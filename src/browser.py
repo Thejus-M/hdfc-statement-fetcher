@@ -31,10 +31,11 @@ def save_session(context: BrowserContext) -> None:
 
 
 def looks_logged_out(page: Page) -> bool:
-    """Best-effort check: are we still sitting on (or bounced back to) the
-    login page? Used to warn the caller rather than silently scrape an
-    empty/login page.
+    """Best-effort check: are we still sitting on (or bounced back to) a
+    login/auth page? Substring match, not exact-URL match — HDFC's SPA
+    redirects the bare login URL to some deeper path (e.g. /retail-app/login),
+    so comparing to the exact configured LOGIN_URL was always false and
+    made every run think it was "already logged in" on a fresh browser.
     """
-    current = page.url.rstrip("/")
-    login = config.LOGIN_URL.rstrip("/")
-    return current == login
+    url = page.url.lower()
+    return any(keyword in url for keyword in ("login", "signin", "sign-in", "auth"))

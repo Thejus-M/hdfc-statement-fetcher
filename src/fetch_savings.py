@@ -7,6 +7,8 @@ and adjust SELECTORS below rather than guessing blind.
 """
 from __future__ import annotations
 
+import re
+
 from playwright.sync_api import Page
 
 from . import config
@@ -19,13 +21,32 @@ SELECTORS = {
     "dr_cr_cell": 3,
 }
 
+_ACCOUNT_ID_RE = re.compile(r"selectedAccount=([0-9a-fA-F-]+)")
+
 
 def fetch_savings_rows(page: Page) -> list[dict]:
-    url = config.SAVINGS_URL
     if config.SAVINGS_ACCOUNT_ID:
-        url = f"{url};selectedAccount={config.SAVINGS_ACCOUNT_ID}/list"
-    page.goto(url)
+        url = f"{config.SAVINGS_URL};selectedAccount={config.SAVINGS_ACCOUNT_ID}/list"
+        page.goto(url)
+    else:
+        # No account id configured yet — go to the bare page and let the SPA
+        # pick/show a default account, then read the id back out of the URL
+        # it lands on and save it to .env for next time.
+        page.goto(config.SAVINGS_URL)
     page.wait_for_timeout(2000)  # let the SPA fetch + render the table
+
+    if not config.SAVINGS_ACCOUNT_ID:
+        match = _ACCOUNT_ID_RE.search(page.url)
+        if match:
+            detected_id = match.group(1)
+            print(f"Detected savings account id from the page: {detected_id}")
+            config.set_env_var("HDFC_SAVINGS_ACCOUNT_ID", detected_id)
+        else:
+            print(
+                "Could not detect an account id from the URL "
+                f"({page.url!r}) — if this account has more than one "
+                "account, you may need to click into one manually first."
+            )
 
     rows = page.locator(SELECTORS["row"])
     count = rows.count()

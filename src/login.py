@@ -10,15 +10,28 @@ from . import config
 
 
 def ensure_logged_in(playwright: Playwright) -> tuple[BrowserContext, Page]:
-    """Opens a session (reusing a saved one if present). If the saved
-    session turns out to be expired (page bounces back to the login URL),
-    walks the user through a fresh QR-code login.
+    """Opens a session (reusing a saved one if present). Always does the
+    interactive QR wait on a brand-new session (no saved state yet) —
+    the URL heuristic alone isn't trusted for that case, since a fresh
+    unauthenticated browser landing anywhere unexpected must not be
+    mistaken for "already logged in". Only skips the wait when a saved
+    session exists AND the page doesn't look like a login page.
     """
+    is_fresh_session = not config.SESSION_STATE_PATH.exists()
     context, page = browser_mod.open_context(playwright)
     page.goto(config.LOGIN_URL)
-    page.wait_for_timeout(1500)  # let the SPA render (QR code, or dashboard if session is valid)
+    page.wait_for_timeout(3000)  # let the SPA render (QR code, or dashboard if session is valid)
 
-    if browser_mod.looks_logged_out(page):
+    # Best-effort: HDFC's real login page (confirmed from a captured debug
+    # dump) has a plain #username field (aria-label "Enter Customer ID/User
+    # ID"). Not required for QR login, but harmless to fill if provided.
+    if config.CUSTOMER_ID:
+        try:
+            page.locator("#username").fill(config.CUSTOMER_ID, timeout=3000)
+        except Exception:
+            pass
+
+    if is_fresh_session or browser_mod.looks_logged_out(page):
         _interactive_qr_login(page)
         browser_mod.save_session(context)
     else:

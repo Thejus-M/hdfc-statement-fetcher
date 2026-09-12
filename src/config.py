@@ -19,8 +19,34 @@ CREDITCARD_URL = os.environ.get(
     "https://now.hdfc.bank.in/retail-app/manage-cards/view-cc-summary/overview",
 )
 SAVINGS_ACCOUNT_ID = os.environ.get("HDFC_SAVINGS_ACCOUNT_ID", "")
+CUSTOMER_ID = os.environ.get("HDFC_CUSTOMER_ID", "")  # optional; QR login doesn't need it
 
 
 def ensure_output_dir() -> Path:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     return OUTPUT_DIR
+
+
+def set_env_var(key: str, value: str) -> None:
+    """Writes/updates one KEY=value line in .env, creating it from
+    .env.example first if it doesn't exist yet. Used to persist things we
+    can only discover live (e.g. the account id from a post-login redirect)
+    so the next run doesn't need to rediscover them.
+    """
+    env_path = ROOT_DIR / ".env"
+    example_path = ROOT_DIR / ".env.example"
+    if not env_path.exists() and example_path.exists():
+        env_path.write_text(example_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    prefix = f"{key}="
+    for i, line in enumerate(lines):
+        if line.startswith(prefix):
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.environ[key] = value  # keep the running process in sync too
+    print(f"Saved {key}={value} to .env for next time.")
