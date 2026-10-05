@@ -38,3 +38,87 @@ def write_combined_json(rows: list[dict], filename: str = "hdfc_transactions.jso
     path = config.OUTPUT_DIR / filename
     path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
     print(f"Wrote {len(rows)} rows to {path}")
+
+
+def write_json(data, filename: str) -> None:
+    """Writes any JSON-serializable data (not necessarily a row list —
+    e.g. the credit-card billing-cycle snapshot) to output/`filename`."""
+    config.ensure_output_dir()
+    path = config.OUTPUT_DIR / filename
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(f"Wrote {path}")
+
+
+def load_existing(filename: str = "hdfc_transactions.json") -> list[dict]:
+    """Reads a previous run's combined JSON output, if any. Returns []
+    on a first run (no file yet) or if the file is unreadable/corrupt —
+    treated the same as "nothing fetched before", never a hard failure."""
+    path = config.OUTPUT_DIR / filename
+    if not path.exists():
+        return []
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+
+
+def merge_rows(existing: list[dict], new: list[dict]) -> list[dict]:
+    """Combines a previous run's rows with newly fetched ones, deduped by
+    `rawStatementRowId` (new wins on a collision, though the id is a
+    content hash so a real collision means identical content anyway),
+    sorted newest-first."""
+    by_id: dict[str, dict] = {r["rawStatementRowId"]: r for r in existing}
+    for r in new:
+        by_id[r["rawStatementRowId"]] = r
+    return sorted(by_id.values(), key=lambda r: r["date"], reverse=True)
+
+
+_TABLE_WIDTHS = {"date": 10, "merchant": 42, "amount": 15, "last4": 6}
+
+
+def _format_amount(amount: float) -> str:
+    sign = "-" if amount < 0 else ""
+    return f"{sign}₹{abs(amount):,.2f}"  # ₹
+
+
+def print_table(rows: list[dict], title: str) -> None:
+    """Prints rows as a simple aligned table to the terminal."""
+    w = _TABLE_WIDTHS
+    print(f"\n{title} ({len(rows)} rows)")
+    if not rows:
+        print("  (no rows)")
+        return
+
+    header = (
+        f"  {'Date':<{w['date']}}  {'Merchant':<{w['merchant']}}  "
+        f"{'Amount':>{w['amount']}}  {'Last4':<{w['last4']}}"
+    )
+    print(header)
+    print("  " + "-" * (len(header) - 2))
+    for r in rows:
+        merchant = r["merchant"]
+        if len(merchant) > w["merchant"]:
+            merchant = merchant[: w["merchant"] - 1] + "…"
+        amount = _format_amount(r["amount"])
+        print(
+            f"  {r['date']:<{w['date']}}  {merchant:<{w['merchant']}}  "
+            f"{amount:>{w['amount']}}  {r['last4']:<{w['last4']}}"
+        )
+
+
+def print_card_summary(title: str, overview: dict) -> None:
+    """Prints a small billing-cycle recap block for one credit card.
+    Fields the scraper couldn't find show as 'Unknown' rather than being
+    silently omitted, so gaps are obvious at a glance — see
+    fetch_creditcard.fetch_creditcard_overview()'s docstring for why
+    some of these are best-effort."""
+
+    def _f(key: str) -> str:
+        return overview.get(key) or "Unknown"
+
+    print(f"\n{title}")
+    print(f"  Bill cycle       : {_f('statement_date')} -> {_f('due_date')}")
+    print(f"  Spent this cycle : {_f('spent_this_cycle')}")
+    print(f"  Total amount due : {_f('total_due')}")
+    print(f"  Minimum due      : {_f('minimum_due')}")
+    print(f"  Bill status      : {_f('payment_status')}")

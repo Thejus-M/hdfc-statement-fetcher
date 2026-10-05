@@ -30,6 +30,19 @@ def save_session(context: BrowserContext) -> None:
     print(f"Session saved to {config.SESSION_STATE_PATH}")
 
 
+def click_via_js(page: Page, selector: str, *, timeout: int = 10_000) -> None:
+    """Waits for `selector` to exist, then dispatches .click() directly on
+    the matched DOM element via JS, bypassing real-mouse screen-coordinate
+    hit-testing. HDFC's sticky header has a global-search input that can
+    visually overlap nav elements (confirmed live, e.g.
+    #bb-menu-header-cards-button) — a real mouse click, even Playwright's
+    force=True (which still hit-tests at actual screen coordinates), can
+    land on that overlapping element instead of the intended one.
+    """
+    page.wait_for_selector(selector, state="attached", timeout=timeout)
+    page.locator(selector).first.evaluate("el => el.click()")
+
+
 def looks_logged_out(page: Page) -> bool:
     """Best-effort check: are we still sitting on (or bounced back to) a
     login/auth page? Substring match, not exact-URL match — HDFC's SPA

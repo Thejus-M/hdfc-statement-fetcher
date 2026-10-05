@@ -16,7 +16,7 @@ SAVINGS_URL = os.environ.get(
 )
 CREDITCARD_URL = os.environ.get(
     "HDFC_CREDITCARD_URL",
-    "https://now.hdfc.bank.in/retail-app/manage-cards/view-cc-summary/overview",
+    "https://now.hdfc.bank.in/retail-app/manage-cards/card-summary/credit-card",
 )
 SAVINGS_ACCOUNT_ID = os.environ.get("HDFC_SAVINGS_ACCOUNT_ID", "")
 CUSTOMER_ID = os.environ.get("HDFC_CUSTOMER_ID", "")  # optional; QR login doesn't need it

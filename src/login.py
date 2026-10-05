@@ -3,10 +3,25 @@
 """
 from __future__ import annotations
 
-from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwright
+from playwright.sync_api import (
+    BrowserContext,
+    Page,
+    Playwright,
+    TimeoutError as PlaywrightTimeoutError,
+    sync_playwright,
+)
 
 from . import browser as browser_mod
 from . import config
+
+# How long to wait for the post-QR-scan dashboard to load. Generous since a
+# human needs time to physically open their phone and scan the code.
+QR_LOGIN_TIMEOUT_MS = 240_000
+
+# Present on every authenticated page captured so far (the "Cards" nav
+# dropdown toggle) — used as the "login succeeded" signal instead of a
+# human Enter press.
+_DASHBOARD_READY_SELECTOR = "#bb-menu-header-cards-button"
 
 
 def ensure_logged_in(playwright: Playwright) -> tuple[BrowserContext, Page]:
@@ -44,16 +59,20 @@ def _interactive_qr_login(page: Page) -> None:
     print()
     print("=" * 60)
     print("Scan the QR code in the browser window with your HDFC mobile app.")
-    print("Once you're on your HDFC dashboard, come back here and press Enter.")
+    print("Waiting automatically for your dashboard to load...")
     print("=" * 60)
-    input("Press Enter once logged in... ")
 
-    if browser_mod.looks_logged_out(page):
-        print(
-            "Warning: the page still looks like the login page. "
-            "Continuing anyway — if the next step fails, re-run and make "
-            "sure the dashboard fully loaded before pressing Enter."
-        )
+    try:
+        page.wait_for_selector(_DASHBOARD_READY_SELECTOR, timeout=QR_LOGIN_TIMEOUT_MS)
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError(
+            f"Timed out after {QR_LOGIN_TIMEOUT_MS / 1000:.0f}s waiting for "
+            f"the post-login dashboard ({_DASHBOARD_READY_SELECTOR!r} never "
+            f"appeared). Current URL: {page.url!r}. Either the QR code "
+            "wasn't scanned in time, or HDFC changed its post-login markup."
+        ) from exc
+
+    print("Dashboard detected — logged in.")
 
 
 def main() -> None:

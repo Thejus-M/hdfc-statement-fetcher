@@ -13,17 +13,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from playwright.sync_api import sync_playwright
 
-from src.fetch_creditcard import CARD_NUMBER_SELECTOR
+from src import config
 from src.fetch_creditcard import ROW_SELECTOR as CC_ROW_SELECTOR
 from src.fetch_creditcard import _extract_row as extract_cc_row
+from src.fetch_creditcard import fetch_creditcard_rows
 from src.fetch_savings import ROW_SELECTOR as SAVINGS_ROW_SELECTOR
 from src.fetch_savings import _extract_row as extract_savings_row
+from src.fetch_savings import fetch_savings_last4
 from src.parse_rows import normalize_row
 
 # Trimmed-down but structurally faithful copies of the real markup
 # (Backbase accordion rows for savings, div-grid rows for credit card).
 SAVINGS_HTML = """
 <html><body>
+<bb-common-mask-account-number>
+  <span role="heading" aria-level="3">**** **** **99 12</span>
+</bb-common-mask-account-number>
 <bb-transactions-wrapper>
   <div class="accordion-item" id="transaction_panel_0">
     <div id="transaction-date-0">05 Sept 2026</div>
@@ -54,18 +59,29 @@ SAVINGS_HTML = """
 
 CREDITCARD_HTML = """
 <html><body>
-<p class="bb-custom-payment-card__number mb-0">6000 00** **** 4321</p>
-<bb-overview-recent-transactions-accordion>
-  <div class="bb-stack bb-text-default bb-text-medium-bold cc-statement-table-header">
-    <div class="col-sm-2">Date</div><div class="col-sm-5">Details</div><div class="col-sm-4">Amount</div>
-  </div>
-  <div class="bb-stack bb-text-default align-items-start">
-    <div class="col-sm-2 px-2"> 05 Sept 2026 </div>
-    <div class="col-sm-5 px-2"><div><span> Fake Store Purchase </span></div></div>
-    <div class="col-sm-4 text-end"><bb-custom-amount-ui>₹1,500.00</bb-custom-amount-ui></div>
-    <div class="col-sm-1 pe-3 text-end"><img alt="debit icon" src="debit-icon.svg"></div>
-  </div>
-</bb-overview-recent-transactions-accordion>
+<table aria-label="Settled transactions table">
+  <thead>
+    <tr class="d-none d-md-table w-100 table-header">
+      <th class="left-col"></th><th class="date-col">Date</th><th>Details</th><th class="amount-col">Amount</th><th class="right-col"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr class="d-none d-md-table w-100 table-data-row ng-star-inserted">
+      <td class="pt-3 px-3 align-top"><!----></td>
+      <td class="py-3 px-2 align-top date-font"><span> 05 Sept 2026</span></td>
+      <td class="py-3 px-2 align-top"><div><span bbtexttruncate=""> Fake Store Purchase </span></div></td>
+      <td class="bb-text-medium-bold py-3 px-2 align-top text-end"><bb-custom-amount-ui>₹1,500.00</bb-custom-amount-ui></td>
+      <td class="p-0 align-top"><img alt="debit icon" src="debit-icon.svg"></td>
+    </tr>
+    <!-- HDFC also renders a mobile-card duplicate of the same row with a
+    totally different (single-cell) structure — the fixture includes it so
+    the regression test proves ROW_SELECTOR filters it out rather than
+    double-counting or choking on a cell-index mismatch. -->
+    <tr class="d-table d-md-none w-100 table-data-row ng-star-inserted">
+      <td class="mobile-card-cell">mobile duplicate — not a real column structure</td>
+    </tr>
+  </tbody>
+</table>
 </body></html>
 """
 
@@ -94,6 +110,7 @@ def test_savings_and_creditcard_markup_extraction():
 
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{port}/savings")
+            savings_last4 = fetch_savings_last4(page)
             items = page.locator(SAVINGS_ROW_SELECTOR)
             assert items.count() == 2
             debit = normalize_row(
@@ -106,12 +123,12 @@ def test_savings_and_creditcard_markup_extraction():
 
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{port}/creditcard")
-            last4_el = page.locator(CARD_NUMBER_SELECTOR)
-            digits = "".join(ch for ch in last4_el.first.inner_text() if ch.isdigit())
             rows = page.locator(CC_ROW_SELECTOR)
             assert rows.count() == 1
+            # last4 now comes from navigate.list_creditcard_tiles() (see
+            # test_navigate.py), not from this page — passed in directly here.
             cc_row = normalize_row(
-                **extract_cc_row(rows.nth(0)), account_type="credit", last4=digits[-4:]
+                **extract_cc_row(rows.nth(0)), account_type="credit", last4="4321"
             )
             page.close()
             browser.close()
@@ -129,3 +146,32 @@ def test_savings_and_creditcard_markup_extraction():
     assert cc_row["amount"] == -1500.00
     assert cc_row["merchant"] == "Fake Store Purchase"
     assert cc_row["last4"] == "4321"
+
+    assert savings_last4 == "9912"
+
+
+def test_creditcard_wrong_page_guard(tmp_path, monkeypatch, capsys):
+    """If fetch_creditcard_rows() is handed the savings page by mistake
+    (e.g. the user stayed on/returned to it instead of navigating to the
+    credit card page), it should say so distinctly instead of claiming
+    HDFC changed its markup.
+    """
+    monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{port}/savings")
+            rows = fetch_creditcard_rows(page)
+            browser.close()
+    finally:
+        server.shutdown()
+
+    assert rows == []
+    assert "looks like the savings" in capsys.readouterr().out
