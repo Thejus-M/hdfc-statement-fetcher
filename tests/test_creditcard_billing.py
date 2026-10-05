@@ -1,11 +1,12 @@
 """Tests for the billing-cycle extraction added to fetch_creditcard.py:
 - fetch_creditcard_summary() — confirmed real markup (the "Total Spent" /
   "Total Credited" summary cards above the Settled transactions table).
-- fetch_creditcard_overview() — best-effort, UNVERIFIED against real
-  markup (no dump of the Overview tab exists). These tests only prove
-  the extraction logic fires correctly against a fixture that matches
-  the *assumed* label-adjacent-text shape; they can't prove HDFC's real
-  Overview tab matches that shape.
+- fetch_creditcard_overview() — confirmed real markup, captured live from
+  both the RuPay and Platinum cards' Overview tabs ("Unbilled Amount",
+  "Total Outstanding", "Upcoming Payment" + status badge, "Last Payment:
+  ... on ..."). Still not confirmed for every card STATE though — e.g. an
+  actual overdue/nonzero "Upcoming Payment" has never been observed live,
+  so whether a due date appears anywhere in that case is unknown.
 """
 import sys
 import threading
@@ -38,14 +39,41 @@ SUMMARY_HTML = """
 </body></html>
 """
 
-# Best-effort guess at Overview-tab shape — NOT confirmed real markup.
+# Trimmed-down but structurally faithful copy of the real Overview tab,
+# confirmed from live captured dumps of both the RuPay and Platinum
+# cards (see fetch_creditcard_overview()'s docstring).
 OVERVIEW_HTML = """
 <html><body>
-<div>Statement Date<span>15 Sept 2026</span></div>
-<div>Payment Due Date<span>05 Oct 2026</span></div>
-<div>Total Amount Due<span>₹14,250.60</span></div>
-<div>Minimum Amount Due<span>₹712.00</span></div>
-<p>Status: Unpaid</p>
+<div class="col-12 ng-star-inserted">
+  <label for="unbilled-amount" class="bb-subtitle">Unbilled Amount</label>
+  <div class="bb-stack align-items-center">
+    <p class="bb-stack__item"><bb-custom-amount-ui><span class="amount">₹14,250.60</span></bb-custom-amount-ui></p>
+    <p><a href="javascript:void(0);">View Transactions</a></p>
+  </div>
+  <hr>
+</div>
+<div class="col-12 ng-star-inserted">
+  <label for="total-outstanding-amount" class="bb-subtitle total-outstanding-label">Total Outstanding</label>
+  <div class="bb-stack align-items-center">
+    <p id="total-outstanding-amount"><bb-custom-amount-ui><span class="amount">₹14,250.59</span></bb-custom-amount-ui></p>
+  </div>
+</div>
+<div class="col-12 ng-star-inserted">
+  <label for="upcoming-payment-label" class="bb-subtitle total-amount-due-label"> Upcoming Payment</label>
+  <span class="ms-2"><bb-badge-ui><span class="badge badge-success"> Fully Paid </span></bb-badge-ui></span>
+  <p id="upcoming-payment" class="upcoming-amount"><bb-custom-amount-ui><span class="amount">₹0.00</span></bb-custom-amount-ui></p>
+  <hr>
+</div>
+<div class="last-payment-made text-center ng-star-inserted">
+  <div class="d-flex align-items-center ng-star-inserted">
+    <p class="bb-subtitle mb-0">
+      <span>Last Payment: </span>
+      <span class="bb-text-semi-bold"><bb-custom-amount-ui><span class="amount">₹7,840.00</span></bb-custom-amount-ui></span>
+      <span> on </span>
+      <span class="bb-text-semi-bold"> 30th Sept 2026 </span>
+    </p>
+  </div>
+</div>
 </body></html>
 """
 
@@ -102,7 +130,7 @@ def test_fetch_creditcard_summary_missing_cards_returns_empty_strings():
     assert summary == {"spent_this_cycle": "", "credited_this_cycle": ""}
 
 
-def test_fetch_creditcard_overview_best_effort_extracts_labeled_fields(monkeypatch, tmp_path):
+def test_fetch_creditcard_overview_extracts_confirmed_fields(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
 
     server = _make_server({"/overview": OVERVIEW_HTML})
@@ -118,13 +146,15 @@ def test_fetch_creditcard_overview_best_effort_extracts_labeled_fields(monkeypat
     finally:
         server.shutdown()
 
-    assert overview["statement_date"] == "15 Sept 2026"
-    assert overview["due_date"] == "05 Oct 2026"
-    assert overview["total_due"] == "₹14,250.60"
-    assert overview["minimum_due"] == "₹712.00"
-    assert overview["payment_status"] == "Unpaid"
-    # Always dumps the page (not just on failure) so a wrong/empty result
-    # can be fixed from real markup on the first live run.
+    assert overview["unbilled_amount"] == "₹14,250.60"
+    assert overview["total_outstanding"] == "₹14,250.59"
+    assert overview["upcoming_payment_due"] == "₹0.00"
+    assert overview["payment_status"] == "Fully Paid"
+    assert overview["last_payment_amount"] == "₹7,840.00"
+    assert overview["last_payment_date"] == "30th Sept 2026"
+    # Always dumps the page (not just on failure) so a gap can be fixed
+    # from real markup, the same way this function's fields were fixed
+    # from a live run's dump in the first place.
     assert (tmp_path / "debug_overview_1234.html").exists()
 
 
@@ -144,5 +174,6 @@ def test_fetch_creditcard_overview_never_raises_on_empty_page(tmp_path, monkeypa
     finally:
         server.shutdown()
 
-    assert overview["statement_date"] == ""
+    assert overview["unbilled_amount"] == ""
     assert overview["payment_status"] == ""
+    assert overview["last_payment_amount"] == ""

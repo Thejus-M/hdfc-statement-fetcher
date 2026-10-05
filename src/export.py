@@ -110,15 +110,19 @@ def print_card_summary(title: str, overview: dict) -> None:
     """Prints a small billing-cycle recap block for one credit card.
     Fields the scraper couldn't find show as 'Unknown' rather than being
     silently omitted, so gaps are obvious at a glance — see
-    fetch_creditcard.fetch_creditcard_overview()'s docstring for why
-    some of these are best-effort."""
+    fetch_creditcard.fetch_creditcard_overview()'s docstring for the
+    confirmed real markup these come from."""
 
     def _f(key: str) -> str:
         return overview.get(key) or "Unknown"
 
+    last_payment = _f("last_payment_amount")
+    if overview.get("last_payment_date"):
+        last_payment += f" on {overview['last_payment_date']}"
+
     print(f"\n{title}")
-    print(f"  Bill cycle       : {_f('statement_date')} -> {_f('due_date')}")
-    print(f"  Spent this cycle : {_f('spent_this_cycle')}")
-    print(f"  Total amount due : {_f('total_due')}")
-    print(f"  Minimum due      : {_f('minimum_due')}")
-    print(f"  Bill status      : {_f('payment_status')}")
+    print(f"  Spent this cycle   : {_f('spent_this_cycle')}")
+    print(f"  Upcoming payment   : {_f('upcoming_payment_due')}")
+    print(f"  Total outstanding  : {_f('total_outstanding')}")
+    print(f"  Bill status        : {_f('payment_status')}")
+    print(f"  Last payment       : {last_payment}")

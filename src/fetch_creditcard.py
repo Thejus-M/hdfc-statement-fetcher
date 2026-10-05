@@ -47,12 +47,54 @@ Notes:
       <bb-custom-amount-ui>...₹14,250.60...</bb-custom-amount-ui>
     </div>
 
-- `fetch_creditcard_overview()` reads billing-cycle info (statement/due
-  date, total/minimum due, payment status) from the card's Overview tab
-  — UNVERIFIED against real captured markup, unlike everything else in
-  this module (no dump of the Overview tab exists). See its docstring.
+- `fetch_creditcard_overview()` reads billing-cycle info from the card's
+  Overview tab — confirmed real markup (captured from both the RuPay and
+  Platinum cards):
+
+    <div class="col-12">
+      <label for="unbilled-amount">Unbilled Amount ...</label>
+      <div class="bb-stack align-items-center">
+        <p><bb-custom-amount-ui>...₹14,250.60...</bb-custom-amount-ui></p>
+        <p><a ...>View Transactions</a></p>
+      </div>
+    </div>
+    <div class="col-12">
+      <label for="total-outstanding-amount">Total Outstanding ...</label>
+      <div class="bb-stack align-items-center">
+        <p id="total-outstanding-amount"><bb-custom-amount-ui>...(amount, a
+          leading <span class="sign">-</span> if in credit)...</bb-custom-amount-ui></p>
+      </div>
+    </div>
+    <div class="col-12">
+      <label for="upcoming-payment-label">Upcoming Payment</label>
+      <span class="ms-2"><bb-badge-ui><span class="badge ...">Fully Paid</span></bb-badge-ui></span>
+      <p id="upcoming-payment"><bb-custom-amount-ui>...₹0.00...</bb-custom-amount-ui></p>
+    </div>
+    ...
+    <div class="last-payment-made ...">
+      <p class="bb-subtitle">
+        <span>Last Payment: </span><span><bb-custom-amount-ui>...₹7,840.00...</bb-custom-amount-ui></span>
+        <span> on </span><span> 30th Sept 2026 </span>
+      </p>
+    </div>
+
+  Note: "Unbilled Amount" here and "Total Spent" on the Unbilled
+  Transactions page (above) are the same figure — confirmed identical
+  on both cards. "Unbilled Amount" is the more reliable of the two: it's
+  always rendered (even as ₹0.00), whereas the "Total Spent" summary
+  card only renders when there's at least one settled transaction (on
+  the Platinum card, which had none this cycle, "Total Spent" was
+  simply absent while "Unbilled Amount" still showed ₹0.00) — so
+  `spent_this_cycle` in the final result prefers "Unbilled Amount",
+  falling back to "Total Spent" only if that's somehow missing.
+  No due-date/statement-date field was found anywhere on either card's
+  Overview tab — both cards currently show "Upcoming Payment" as ₹0.00
+  with no bill due, so it's unconfirmed whether/where a due date would
+  appear once a bill with a nonzero amount is outstanding.
 """
 from __future__ import annotations
+
+import re
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
@@ -64,19 +106,7 @@ ROW_SELECTOR = 'table[aria-label="Settled transactions table"] tr.table-data-row
 INFINITE_SCROLL_CONTAINER = ".infinite-scroll-wrapper"
 MAX_SCROLLS = 80  # safety cap; 90 days of history is nowhere near this many scrolls
 
-# Best-effort label text to look for on the Overview tab — see
-# fetch_creditcard_overview()'s docstring. Not confirmed real markup.
-_OVERVIEW_LABELS = {
-    "statement_date": ["Statement Date", "Bill Generation Date", "Bill Date"],
-    "due_date": ["Payment Due Date", "Due Date"],
-    "total_due": ["Total Amount Due", "Total Due"],
-    "minimum_due": ["Minimum Amount Due", "Minimum Due"],
-}
-# Longer/more specific phrases first — "Unpaid" contains "Paid" as a
-# substring, so checking "Paid" first would misclassify an unpaid bill.
-_PAYMENT_STATUS_WORDS = [
-    "Unpaid", "Paid", "No Dues", "Overdue", "Bill Not Generated", "Bill Generated",
-]
+_LAST_PAYMENT_RE = re.compile(r"Last Payment:\s*(.+?)\s+on\s+(.+)", re.IGNORECASE)
 
 
 def _scroll_for_more(page: Page, before_count: int) -> bool:
@@ -205,72 +235,73 @@ def fetch_creditcard_summary(page: Page) -> dict:
     }
 
 
-def _text_near_label(page: Page, label: str) -> str:
-    """Best-effort: finds an element whose text contains `label` and
-    returns whatever value seems to go with it, trying two plausible
-    shapes (unconfirmed which, if either, matches real HDFC markup —
-    see fetch_creditcard_overview()'s docstring):
-      1. label and value share one element (e.g. a label followed by a
-         value in a child node) — the element's own text minus the
-         label text itself.
-      2. label and value are sibling elements under a shared parent
-         (the shape confirmed for "Total Spent"/"Total Credited" — see
-         fetch_creditcard_summary()) — the next sibling's text.
-    """
-    loc = page.get_by_text(label, exact=False)
-    if loc.count() == 0:
+def _col12_block(page: Page, label_text: str):
+    """Finds the <label> containing `label_text` and returns its
+    surrounding .col-12 block (or its immediate parent, as a fallback) —
+    the shared container that also holds that section's amount/badge.
+    Returns None if no such label exists."""
+    label = page.locator("label", has_text=label_text)
+    if label.count() == 0:
+        return None
+    block = label.first.locator(
+        "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' col-12 ')][1]"
+    )
+    if block.count() == 0:
+        block = label.first.locator("xpath=..")
+    return block.first
+
+
+def _amount_near_label(page: Page, label_text: str) -> str:
+    block = _col12_block(page, label_text)
+    if block is None:
         return ""
-    el = loc.first
+    amt = block.locator("bb-custom-amount-ui")
+    return amt.first.inner_text().strip() if amt.count() > 0 else ""
 
-    try:
-        full = el.inner_text().strip()
-        remainder = full.replace(label, "", 1).strip()
-        if remainder and remainder != full:
-            return remainder
-    except Exception:
-        pass
 
-    try:
-        sibling = el.locator("xpath=following-sibling::*[1]")
-        if sibling.count() > 0:
-            text = sibling.first.inner_text().strip()
-            if text:
-                return text
-    except Exception:
-        pass
+def _badge_near_label(page: Page, label_text: str) -> str:
+    block = _col12_block(page, label_text)
+    if block is None:
+        return ""
+    badge = block.locator("bb-badge-ui .badge")
+    return badge.first.inner_text().strip() if badge.count() > 0 else ""
 
-    return ""
+
+def _last_payment(page: Page) -> tuple[str, str]:
+    container = page.locator(".last-payment-made")
+    if container.count() == 0:
+        return "", ""
+    text = " ".join(container.first.inner_text().split())  # collapse whitespace/newlines
+    match = _LAST_PAYMENT_RE.search(text)
+    if not match:
+        return "", ""
+    return match.group(1).strip(), match.group(2).strip()
 
 
 def fetch_creditcard_overview(page: Page, debug_suffix: str = "") -> dict:
-    """Best-effort: scrapes billing-cycle info (statement date, due date,
-    total/minimum amount due, payment status) from the card's Overview
-    tab. UNVERIFIED against real captured markup — unlike every other
-    extraction in this module (no dump of the Overview tab exists yet).
-    Never raises, and always dumps the page (not just on failure), so a
-    wrong or empty result can be fixed from real markup the same way
-    every other best-effort selector in this project was fixed.
+    """Scrapes billing-cycle info from the card's Overview tab — confirmed
+    real markup (see module docstring): "Total Outstanding", "Unbilled
+    Amount", "Upcoming Payment" (with a status badge), and the "Last
+    Payment: ₹X on DATE" line. Always dumps the page (not just on
+    failure), so a gap — e.g. HDFC wording a field differently for a
+    card state not yet observed, like an actual overdue bill — can be
+    fixed from real markup the same way everything else here was.
     """
     config.ensure_output_dir()
     suffix = f"_{debug_suffix}" if debug_suffix else ""
     debug_path = config.OUTPUT_DIR / f"debug_overview{suffix}.html"
     debug_path.write_text(page.content(), encoding="utf-8")
 
-    result = {key: "" for key in _OVERVIEW_LABELS}
-    for key, labels in _OVERVIEW_LABELS.items():
-        for label in labels:
-            value = _text_near_label(page, label)
-            if value:
-                result[key] = value
-                break
+    last_payment_amount, last_payment_date = _last_payment(page)
 
-    result["payment_status"] = ""
-    for word in _PAYMENT_STATUS_WORDS:
-        if page.get_by_text(word, exact=False).count() > 0:
-            result["payment_status"] = word
-            break
-
-    return result
+    return {
+        "unbilled_amount": _amount_near_label(page, "Unbilled Amount"),
+        "total_outstanding": _amount_near_label(page, "Total Outstanding"),
+        "upcoming_payment_due": _amount_near_label(page, "Upcoming Payment"),
+        "payment_status": _badge_near_label(page, "Upcoming Payment"),
+        "last_payment_amount": last_payment_amount,
+        "last_payment_date": last_payment_date,
+    }
 
 
 def _extract_row(row) -> dict:

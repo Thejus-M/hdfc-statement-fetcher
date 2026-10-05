@@ -88,7 +88,14 @@ def run() -> None:
 
             navigate.open_unbilled_tab(page)
             summary = fetch_creditcard_summary(page)
-            overview["spent_this_cycle"] = summary["spent_this_cycle"]
+            # "Unbilled Amount" (Overview tab) and "Total Spent" (this
+            # page) are the same figure, but Unbilled Amount always
+            # renders (even as ₹0.00) while Total Spent's summary card
+            # only appears when there's at least one settled transaction
+            # this cycle — confirmed: the Platinum card had none and
+            # Total Spent was simply absent. Prefer the more reliable one.
+            overview["spent_this_cycle"] = overview["unbilled_amount"] or summary["spent_this_cycle"]
+            overview["credited_this_cycle"] = summary["credited_this_cycle"]
             overview["name"] = tile["name"]
             overview["last4"] = tile["last4"]
             overviews[tile["last4"]] = overview

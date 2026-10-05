@@ -120,9 +120,8 @@ adjust `ROW_SELECTOR` / `_extract_row()` in the relevant script.
   history, and their cutoff-date / already-seen-id stopping conditions.
   `test_navigate.py` also covers `logout()`'s happy path and its
   never-raises safety net.
-- `test_creditcard_billing.py` — `fetch_creditcard_summary()` (confirmed
-  markup) and `fetch_creditcard_overview()` (best-effort — see "Status /
-  known gaps").
+- `test_creditcard_billing.py` — `fetch_creditcard_summary()` and
+  `fetch_creditcard_overview()`, both confirmed real markup.
 
 ## Status / known gaps
 
@@ -136,10 +135,10 @@ adjust `ROW_SELECTOR` / `_extract_row()` in the relevant script.
   Unbilled Transactions page itself.
 - **Multiple credit cards**: `navigate.list_creditcard_tiles()` /
   `open_creditcard_tile()` loop over every `<bb-credit-card-list-section>`
-  tile on the card list page, not just the first. This was extrapolated
-  from one confirmed single-card tile's markup — not yet confirmed
-  against a real two-card dump, unlike everything else in
-  `src/navigate.py`. If it misses a card or opens the wrong one, it
+  tile on the card list page, not just the first — confirmed working
+  end-to-end on a live run with two real cards (HDFC RuPay, HDFC
+  Platinum), both correctly named and fetched. If it ever misses a card
+  or opens the wrong one (e.g. a third card with different markup), it
   dumps `output/debug_cardsummary.html`; fix `CARD_TILE_CONTAINER` /
   `CARD_NAME_HEADING` / `CARD_NUMBER_SELECTOR` in `src/navigate.py` the
   same way every other selector here was fixed from a real dump.
@@ -148,17 +147,23 @@ adjust `ROW_SELECTOR` / `_extract_row()` in the relevant script.
   5-row "Recent Transactions" widget), scrolling for up to 90 days of
   history or until an already-saved row is reached. The "Unsettled"
   sub-tab isn't scraped.
-- **Billing-cycle info (`fetch_creditcard_overview()`): statement date,
-  due date, total/minimum amount due, payment status — NOT confirmed
-  against real markup**, unlike everything else above. No dump of a
-  card's Overview tab has been captured yet; the scraper tries two
-  plausible label/value shapes and always dumps
-  `output/debug_overview_<last4>.html` (even on success) so a wrong or
-  empty result can be fixed from real markup on the first live run, the
-  same way the credit-card row selector was fixed earlier. The "Total
-  Spent" figure (shown as "Spent this cycle") is the one part of the
-  billing summary that *is* confirmed — it's read from the Unbilled
-  Transactions page itself, not the Overview tab.
+- **Billing-cycle info (`fetch_creditcard_overview()`)**: confirmed real
+  markup from the Overview tab on both live cards — "Unbilled Amount",
+  "Total Outstanding", "Upcoming Payment" (with a status badge like
+  "Fully Paid"/"No Dues"), and "Last Payment: ₹X on DATE". "Unbilled
+  Amount" and the Unbilled Transactions page's "Total Spent" are the
+  same figure, but "Unbilled Amount" is more reliable — it always
+  renders (even as ₹0.00), while "Total Spent" only appears once there's
+  at least one settled transaction that cycle (confirmed: the Platinum
+  card had none, and "Total Spent" was simply absent while "Unbilled
+  Amount" still showed ₹0.00) — so `spent_this_cycle` in the final
+  result prefers "Unbilled Amount". No due-date field was found anywhere
+  on either card's Overview tab; both currently show "Upcoming Payment"
+  as ₹0.00 with nothing due, so whether/where a due date appears once a
+  bill with a nonzero amount is actually outstanding is unconfirmed.
+  Always dumps `output/debug_overview_<last4>.html` (even on success) so
+  a gap in that case can be fixed from real markup the same way the
+  credit-card row selector was fixed earlier.
 - Credentials: none stored (QR login). If password-based login is ever
   needed instead, revisit secure storage (OS keyring) rather than `.env`.
 - Wiring this output into the `omarchy-transactions` widget's data source
