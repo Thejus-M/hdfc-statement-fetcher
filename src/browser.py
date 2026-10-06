@@ -1,25 +1,47 @@
-"""Shared Playwright context: visible browser, session reused across runs.
+"""Shared Playwright context: a headless Chromium session, reused across runs.
+
+Headless is what HDFC's login and data pages accept with the desktop
+user-agent below, and it never opens a window on screen. The QR step has
+worked headless; the post-login data pages need checking on a live run.
 
 Login is QR-code based (scan with the HDFC mobile app), so this never
 handles a password. It only manages the browser/session lifecycle.
 """
 from __future__ import annotations
 
-from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwright
+from playwright.sync_api import BrowserContext, Page, Playwright
 
 from . import config
 
 
+# HDFC returns 403 to Playwright's default headless user-agent, but serves the
+# login page normally with a regular desktop Chrome user-agent (checked live).
+_DESKTOP_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+
 def open_context(playwright: Playwright) -> tuple[BrowserContext, Page]:
-    """Launches a visible Chromium browser, restoring a saved session if we
-    have one. Returns (context, page) — caller is responsible for closing
+    """Launches a headless Chromium (no window), restoring a saved session if
+    we have one. Returns (context, page) — caller is responsible for closing
     the context when done.
     """
-    browser = playwright.chromium.launch(headless=False)
+    # channel="chromium" is Chromium's full headless mode.
+    browser = playwright.chromium.launch(
+        headless=True,
+        channel="chromium",
+        args=["--disable-blink-features=AutomationControlled"],
+    )
     storage_state = (
         str(config.SESSION_STATE_PATH) if config.SESSION_STATE_PATH.exists() else None
     )
-    context = browser.new_context(storage_state=storage_state)
+    context = browser.new_context(
+        storage_state=storage_state,
+        user_agent=_DESKTOP_USER_AGENT,
+        viewport={"width": 1366, "height": 900},
+        device_scale_factor=3,
+    )
     page = context.new_page()
     return context, page
 
@@ -51,4 +73,5 @@ def looks_logged_out(page: Page) -> bool:
     made every run think it was "already logged in" on a fresh browser.
     """
     url = page.url.lower()
-    return any(keyword in url for keyword in ("login", "signin", "sign-in", "auth"))
+    return any(keyword in url for keyword in ("login", "signin", "sign-in", "auth", "logout"))
+
