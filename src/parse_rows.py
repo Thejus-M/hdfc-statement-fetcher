@@ -38,13 +38,33 @@ def parse_date(text: str) -> str:
 
 _AMOUNT_RE = re.compile(r"[-+]?[\d,]+\.?\d*")
 
+# Channel-routed transfers (NEFT/IMPS/RTGS/...) carry the Dr/Cr marker as
+# part of their own fixed-format description prefix, e.g.
+# "NEFT CR-ICICI...-REGULAR SALARY" or "IMPS DR-...". Used only as a
+# fallback when the dedicated Dr/Cr <span> didn't resolve one — confirmed
+# on real data: a salary "NEFT CR-..." row came through with an empty
+# dr_cr_text and silently defaulted to a debit, recording a salary credit
+# as a spend. A broader version of this bug is still open — see
+# fetch_savings.py's module docstring and fetch_savings_debug_dump():
+# EVERY savings credit without a channel prefix (interest paid, UPI
+# received, etc.) comes through misclassified as a debit, not just this
+# one case, and the actual cause isn't confirmed yet (a plausible-looking
+# .inner_text()-on-a-hidden-element theory did NOT reproduce in an
+# isolated test, so it was wrong, or at least not the whole story).
+# Anchored to the start of the description and restricted to known
+# channel names so it can't misfire on a merchant name that happens to
+# contain "cr"/"dr" (e.g. "DR REDDY").
+_CHANNEL_PREFIX_RE = re.compile(r"^(NEFT|IMPS|RTGS|ECS|ACH|NACH)\s+(CR|DR)\b", re.IGNORECASE)
 
-def parse_amount(amount_text: str, dr_cr_text: str = "") -> float:
+
+def parse_amount(amount_text: str, dr_cr_text: str = "", description_text: str = "") -> float:
     """'₹1,234.56' + 'Dr' -> -1234.56 ; '1,234.56' + 'Cr' -> 1234.56.
 
-    Falls back to a leading +/- sign on amount_text itself, or the
-    'Dr'/'Cr'/'-' suffix embedded directly in amount_text, when dr_cr_text
-    isn't given separately.
+    Falls back, in order, to: the Dr/Cr marker embedded in a channel-routed
+    transfer's own description prefix (see _CHANNEL_PREFIX_RE), then a
+    leading +/- sign on amount_text itself, or a 'Dr'/'Cr'/'-' suffix
+    embedded directly in amount_text, when dr_cr_text isn't given
+    separately or came back empty.
     """
     combined = f"{amount_text} {dr_cr_text}".strip()
     match = _AMOUNT_RE.search(amount_text.replace(",", ""))
@@ -59,6 +79,11 @@ def parse_amount(amount_text: str, dr_cr_text: str = "") -> float:
         return -value
     if is_credit and not is_debit:
         return value
+
+    channel_match = _CHANNEL_PREFIX_RE.match(description_text.strip())
+    if channel_match:
+        return value if channel_match.group(2).upper() == "CR" else -value
+
     # No explicit marker: honor an embedded sign, default to debit (spend)
     # since that's the overwhelming majority of statement rows.
     if match.group().strip().startswith("-"):
@@ -88,7 +113,7 @@ def normalize_row(
 ) -> dict:
     """Raw scraped strings -> the Model.js row shape."""
     date_iso = parse_date(date_text)
-    amount = parse_amount(amount_text, dr_cr_text)
+    amount = parse_amount(amount_text, dr_cr_text, description_text)
     merchant = " ".join(description_text.split())  # collapse odd whitespace
     row_id = make_row_id(date_text, description_text, amount_text, dr_cr_text, last4)
 

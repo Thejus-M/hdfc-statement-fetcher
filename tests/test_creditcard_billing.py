@@ -18,7 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from playwright.sync_api import sync_playwright
 
 from src import config
-from src.fetch_creditcard import fetch_creditcard_overview, fetch_creditcard_summary
+from src.fetch_creditcard import (
+    fetch_creditcard_overview,
+    fetch_creditcard_rows,
+    fetch_creditcard_summary,
+)
 
 # Trimmed-down but structurally faithful copy of the real "Total Spent" /
 # "Total Credited" summary cards confirmed from a live captured dump.
@@ -74,6 +78,23 @@ OVERVIEW_HTML = """
     </p>
   </div>
 </div>
+</body></html>
+"""
+
+
+# Trimmed-down but structurally faithful copy of the real "no settled
+# transactions" empty state, confirmed from a live captured dump (the
+# Platinum card, which had none this cycle) — the table doesn't render
+# at all; this info alert does instead.
+NO_SETTLED_TRANSACTIONS_HTML = """
+<html><body>
+<bb-credit-card-unbilled-settled-transactions>
+  <bb-alert-ui title="" modifier="info">
+    <div class="alert-content">
+      <p class="bb-text-default bb-text-semi-bold mb-0">You've got no settled transactions yet!</p>
+    </div>
+  </bb-alert-ui>
+</bb-credit-card-unbilled-settled-transactions>
 </body></html>
 """
 
@@ -177,3 +198,28 @@ def test_fetch_creditcard_overview_never_raises_on_empty_page(tmp_path, monkeypa
     assert overview["unbilled_amount"] == ""
     assert overview["payment_status"] == ""
     assert overview["last_payment_amount"] == ""
+
+
+def test_fetch_creditcard_rows_no_settled_transactions_is_not_an_error(tmp_path, monkeypatch, capsys):
+    """A card with nothing settled this cycle must return [] quietly —
+    not the "share it back so the selector can be fixed" warning (that's
+    for an actual markup mismatch), and must not dump debug_creditcard.html
+    for what is a normal, expected empty state."""
+    monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
+
+    server = _make_server({"/empty-settled": NO_SETTLED_TRANSACTIONS_HTML})
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/empty-settled")
+
+            rows = fetch_creditcard_rows(page)
+
+            browser.close()
+    finally:
+        server.shutdown()
+
+    assert rows == []
+    assert not (tmp_path / "debug_creditcard.html").exists()
+    assert "no settled transactions" in capsys.readouterr().out.lower()

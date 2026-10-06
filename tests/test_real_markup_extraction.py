@@ -19,11 +19,22 @@ from src.fetch_creditcard import _extract_row as extract_cc_row
 from src.fetch_creditcard import fetch_creditcard_rows
 from src.fetch_savings import ROW_SELECTOR as SAVINGS_ROW_SELECTOR
 from src.fetch_savings import _extract_row as extract_savings_row
-from src.fetch_savings import fetch_savings_last4
+from src.fetch_savings import fetch_savings_balance, fetch_savings_last4
 from src.parse_rows import normalize_row
 
 # Trimmed-down but structurally faithful copies of the real markup
 # (Backbase accordion rows for savings, div-grid rows for credit card).
+#
+# The hidden `transaction-amount-type` span is deliberately given the
+# WRONG value ("Debit") on every row here, exactly matching what two real
+# captured dumps showed: that span reads "Debit" unconditionally,
+# regardless of actual direction — dead/unbound markup on HDFC's own
+# page, not a scraper bug. _extract_row() must ignore it entirely and
+# read the real, correctly-varying signal instead: the credit-sign/
+# debit-sign icon div next to the amount (confirmed from the same real
+# dumps). If a future edit accidentally falls back to the dead span,
+# every row here would come out as a debit and these assertions would
+# catch it.
 SAVINGS_HTML = """
 <html><body>
 <bb-common-mask-account-number>
@@ -38,6 +49,7 @@ SAVINGS_HTML = """
     </div>
     <span id="transaction-amount-type" class="d-none">Debit</span>
     <div id="transaction-amount-0">
+      <div class="me-2 d-inline-block debit-sign" style="background-image: url(&quot;debit-icon.svg&quot;);"> &nbsp;</div>
       <bb-custom-amount-ui><span class="amount">₹250.00</span></bb-custom-amount-ui>
       <div class="closing-balance">Closing balance <span class="amount">₹10,000.00</span></div>
     </div>
@@ -47,10 +59,30 @@ SAVINGS_HTML = """
     <div id="transaction-info-1">
       <div>NEFT CR-SALARY-FAKE EMPLOYER</div>
     </div>
-    <span id="transaction-amount-type" class="d-none">Credit</span>
+    <span id="transaction-amount-type" class="d-none">Debit</span>
     <div id="transaction-amount-1">
+      <div class="me-2 d-inline-block credit-sign" style="background-image: url(&quot;credit-icon.svg&quot;);"> &nbsp;</div>
       <bb-custom-amount-ui><span class="amount">₹50,000.00</span></bb-custom-amount-ui>
       <div class="closing-balance">Closing balance <span class="amount">₹10,250.00</span></div>
+    </div>
+  </div>
+  <!-- A credit with NO channel prefix in its description (unlike the
+  "NEFT CR-..." row above, which the _CHANNEL_PREFIX_RE fallback can also
+  resolve correctly on its own, independent of either Dr/Cr signal) —
+  this row only comes out right if the credit-sign icon itself is read.
+  Mirrors the real case that surfaced this bug: "INTEREST PAID TILL
+  30-SEP-2026" is money the bank pays IN, but came through misclassified
+  as a debit (the dead span's "Debit" was the only signal being read). -->
+  <div class="accordion-item" id="transaction_panel_2">
+    <div id="transaction-date-2">30 Sept 2026</div>
+    <div id="transaction-info-2">
+      <div>INTEREST PAID TILL 30-SEP-2026</div>
+    </div>
+    <span id="transaction-amount-type" class="d-none">Debit</span>
+    <div id="transaction-amount-2">
+      <div class="me-2 d-inline-block credit-sign" style="background-image: url(&quot;credit-icon.svg&quot;);"> &nbsp;</div>
+      <bb-custom-amount-ui><span class="amount">₹88.00</span></bb-custom-amount-ui>
+      <div class="closing-balance">Closing balance <span class="amount">₹10,338.00</span></div>
     </div>
   </div>
 </bb-transactions-wrapper>
@@ -111,13 +143,17 @@ def test_savings_and_creditcard_markup_extraction():
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{port}/savings")
             savings_last4 = fetch_savings_last4(page)
+            savings_balance = fetch_savings_balance(page)
             items = page.locator(SAVINGS_ROW_SELECTOR)
-            assert items.count() == 2
+            assert items.count() == 3
             debit = normalize_row(
                 **extract_savings_row(items.nth(0)), account_type="checking", last4="1234"
             )
             credit = normalize_row(
                 **extract_savings_row(items.nth(1)), account_type="checking", last4="1234"
+            )
+            unprefixed_credit = normalize_row(
+                **extract_savings_row(items.nth(2)), account_type="checking", last4="1234"
             )
             page.close()
 
@@ -142,12 +178,24 @@ def test_savings_and_creditcard_markup_extraction():
     assert credit["date"] == "2026-09-04"
     assert credit["amount"] == 50000.00
 
+    # The real bug this guards: this row's own merchant text has no
+    # NEFT/IMPS/etc. channel prefix for _CHANNEL_PREFIX_RE to fall back
+    # on, AND its dead transaction-amount-type span says "Debit" (like
+    # every row in this fixture) — it only comes out positive if the
+    # credit-sign icon is read instead of that span.
+    assert unprefixed_credit["date"] == "2026-09-30"
+    assert unprefixed_credit["amount"] == 88.00
+    assert unprefixed_credit["merchant"] == "INTEREST PAID TILL 30-SEP-2026"
+
     assert cc_row["date"] == "2026-09-05"
     assert cc_row["amount"] == -1500.00
     assert cc_row["merchant"] == "Fake Store Purchase"
     assert cc_row["last4"] == "4321"
 
     assert savings_last4 == "9912"
+    # The fixture's newest (first) row is the ₹250 debit, whose closing
+    # balance is ₹10,000.00 — not the older credit row's ₹10,250.00.
+    assert savings_balance == 10000.00
 
 
 def test_creditcard_wrong_page_guard(tmp_path, monkeypatch, capsys):

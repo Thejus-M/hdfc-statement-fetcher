@@ -23,7 +23,10 @@ SAVINGS_PAGE_1 = """
     <div id="transaction-date-0">05 Oct 2026</div>
     <div id="transaction-info-0"><div>UPI-NEWEST MERCHANT</div></div>
     <span id="transaction-amount-type" class="d-none">Debit</span>
-    <div id="transaction-amount-0"><bb-custom-amount-ui>₹10.00</bb-custom-amount-ui></div>
+    <div id="transaction-amount-0">
+      <div class="me-2 d-inline-block debit-sign" style="background-image: url(&quot;debit-icon.svg&quot;);"> &nbsp;</div>
+      <bb-custom-amount-ui>₹10.00</bb-custom-amount-ui>
+    </div>
   </div>
 </bb-transactions-wrapper>
 <div class="mt-4 text-center"><ul class="pagination">
@@ -39,7 +42,10 @@ SAVINGS_PAGE_2 = """
     <div id="transaction-date-0">04 Oct 2026</div>
     <div id="transaction-info-0"><div>UPI-OLDER MERCHANT</div></div>
     <span id="transaction-amount-type" class="d-none">Debit</span>
-    <div id="transaction-amount-0"><bb-custom-amount-ui>₹20.00</bb-custom-amount-ui></div>
+    <div id="transaction-amount-0">
+      <div class="me-2 d-inline-block debit-sign" style="background-image: url(&quot;debit-icon.svg&quot;);"> &nbsp;</div>
+      <bb-custom-amount-ui>₹20.00</bb-custom-amount-ui>
+    </div>
   </div>
 </bb-transactions-wrapper>
 <div class="mt-4 text-center"><ul class="pagination">

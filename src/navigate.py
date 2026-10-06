@@ -65,16 +65,16 @@ Notes:
 - All clicks here go through `browser.click_via_js()`, which dispatches
   the click directly on the DOM element via JS rather than a real mouse
   click at screen coordinates (see that function's docstring for why).
-- `logout()` (below) is the one exception to "confirmed from real
-  markup" — no captured dump of the user-menu/logout flow exists yet
-  (only the custom-element names `bb-user-context-menu-container`,
-  `bb-avatar-ui`, `bb-logout-confirm-modal` were seen in passing on
-  other page dumps). It's best-effort and never raises; see its
-  docstring.
+- `logout()` (below) is now confirmed from a real captured dump too
+  (output/debug_usermenu.html, from a run where the confirm click missed
+  its target — see LOGOUT_CONFIRM_BUTTON's comment for what that
+  revealed). Still never raises on a mismatch, same as every other
+  best-effort fallback here — logging out is cleanup, not worth failing
+  a successful fetch over.
 """
 from __future__ import annotations
 
-from playwright.sync_api import Page
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config
 from .browser import click_via_js as _click
@@ -86,6 +86,10 @@ CARDS_MENU_BUTTON = "#bb-menu-header-cards-button"
 CREDITCARD_MENU_LINK = 'a[routerlink="/manage-cards/card-summary/credit-card"]'
 OVERVIEW_TAB_LINK = 'a[href="/retail-app/manage-cards/view-cc-summary/overview"]'
 UNBILLED_TAB_LINK = 'a[href="/retail-app/manage-cards/view-cc-summary/unbilled-transactions"]'
+# href confirmed from the tab list itself (see module docstring's "View
+# Summary" markup block) — not yet confirmed from a captured dump of the
+# tab's own content, unlike Overview/Unbilled Transactions.
+PAST_STATEMENTS_TAB_LINK = 'a[href="/retail-app/manage-cards/view-cc-summary/past-statements"]'
 
 # One of these per card on the credit card list page — see module
 # docstring's "Known gap" note; confirmed for one card, extrapolated for
@@ -95,15 +99,25 @@ VIEW_SUMMARY_LINK = ".view-summary-link-section a"  # relative to a tile contain
 CARD_NAME_HEADING = "h3"  # relative to a tile container
 CARD_NUMBER_SELECTOR = ".bb-custom-payment-card__number"  # relative to a tile container
 
-# Best-effort only — see module docstring. Based on the custom-element
-# names observed in passing (bb-user-context-menu-container,
-# bb-logout-confirm-modal), not confirmed markup.
+# Confirmed from a real captured dump (output/debug_usermenu.html, from a
+# run where the confirm click missed — see LOGOUT_CONFIRM_BUTTON below).
+# bb-user-context-menu-container's dropdown has several menu items whose
+# `data-role` attribute is flatly wrong (confirmed: the item with
+# data-role="logout" is actually labeled "Tax Services" and routes to
+# /tax-services/personal; the real Logout item carries data-role="faqs"
+# instead) — data-role can't be trusted here, only the rendered text.
 USER_MENU_BUTTON = 'bb-user-context-menu-container button, bb-user-context-menu-container [role="button"]'
 LOGOUT_MENU_ITEM = 'button:has-text("Logout"), a:has-text("Logout")'
-LOGOUT_CONFIRM_BUTTON = (
-    'bb-logout-confirm-modal button:has-text("Logout"), '
-    'bb-logout-confirm-modal button:has-text("Yes")'
-)
+# The confirm dialog ("Are you sure you want to logout?") is NOT rendered
+# inside <bb-logout-confirm-modal> (that's just an always-empty Angular
+# component outlet near the trigger) — ng-bootstrap's NgbModal portals
+# the real dialog to a standalone <ngb-modal-window> appended at the end
+# of <body>, fully decoupled from where the trigger lives in the tree.
+# Scoped by its own confirmation text (not e.g. its modal class, which
+# the same dump shows is a generic, seemingly-reused
+# "safe-deposits-locker-modal" name unrelated to logout) so it can't
+# collide with some other modal that happens to be open at the same time.
+LOGOUT_CONFIRM_BUTTON = 'ngb-modal-window:has-text("sure you want to logout") button:has-text("Logout")'
 
 
 def _dump_and_raise(page: Page, filename: str, message: str) -> None:
@@ -257,13 +271,55 @@ def open_unbilled_tab(page: Page) -> None:
     # No click needed for the "Settled" sub-tab — confirmed already active.
 
 
+UNSETTLED_TAB_BUTTON = 'bb-credit-card-unbilled-tabs button:has-text("Unsettled")'
+
+
+def open_unsettled_tab(page: Page) -> bool:
+    """Clicks the Unbilled Transactions view's "Unsettled" sub-tab (a plain
+    <button>, not a link — confirmed from the Settled tab's real markup,
+    which renders both side by side). Best-effort: returns False instead
+    of raising, so the caller can skip the dump rather than capture the
+    wrong tab. Used so recent unsettled card spends aren't missed."""
+    if page.locator(UNSETTLED_TAB_BUTTON).count() == 0:
+        return False
+    _click(page, UNSETTLED_TAB_BUTTON)
+    page.wait_for_timeout(1500)
+    return True
+
+
+def open_past_statements_tab(page: Page) -> bool:
+    """Clicks the card detail view's "Past Statements" tab — not yet used
+    for real field extraction, only to capture what it shows (see
+    fetch_creditcard.dump_past_statements()): HDFC's Overview tab has no
+    bill-generation-date or due-date field, and a statement list is the
+    most likely place those actually live. Never raises (best-effort,
+    exploratory) — returns False instead of True if the tab can't be
+    found/clicked, so the caller can skip the dump rather than capturing
+    a stale page."""
+    if page.locator(PAST_STATEMENTS_TAB_LINK).count() == 0:
+        _dump_and_warn(
+            page,
+            "debug_cardsummary.html",
+            f"open_past_statements_tab: no {PAST_STATEMENTS_TAB_LINK!r} "
+            f"found on {page.url!r}.",
+        )
+        return False
+    _click(page, PAST_STATEMENTS_TAB_LINK)
+    try:
+        page.wait_for_url("**/view-cc-summary/past-statements**", timeout=15_000)
+    except PlaywrightTimeoutError:
+        return False
+    page.wait_for_timeout(1500)
+    return True
+
+
 def logout(page: Page) -> None:
-    """Best-effort: opens the user menu, clicks Logout, confirms the
-    logout modal if one appears. UNVERIFIED against real captured markup
-    — unlike every other click in this module (see module docstring).
-    Never raises: logging out is a cleanup step after a successful
-    fetch, not worth failing the whole run over. If any step doesn't
-    match, it dumps output/debug_usermenu.html and prints a warning so
+    """Opens the user menu, clicks Logout, confirms the logout modal.
+    Confirmed from real captured markup (see module docstring and
+    LOGOUT_CONFIRM_BUTTON's comment above). Never raises: logging out is
+    a cleanup step after a successful fetch, not worth failing the whole
+    run over. If any step doesn't match, it dumps output/debug_usermenu.html
+    and prints a warning so
     the selectors here can be fixed from real markup, the same way every
     other navigation step in this module was fixed.
     """

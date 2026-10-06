@@ -336,3 +336,73 @@ def test_logout_happy_path_clicks_through_to_login_page(monkeypatch):
             browser.close()
     finally:
         server.shutdown()
+
+
+def test_logout_real_selectors_against_confirmed_markup_shape():
+    """Exercises navigate.py's actual USER_MENU_BUTTON/LOGOUT_MENU_ITEM/
+    LOGOUT_CONFIRM_BUTTON constants (no monkeypatching, unlike the happy-
+    path test above) against a fixture mirroring the real confirmed shape
+    (output/debug_usermenu.html) that caused a real bug: a decoy menu
+    item whose `data-role="logout"` attribute is wrong (its text is
+    actually "Tax Services"; the real Logout item carries
+    `data-role="faqs"` instead — selectors here must key off text, never
+    data-role), and a confirm dialog that ng-bootstrap portals to a
+    standalone <ngb-modal-window> at the end of <body> on click, fully
+    detached from <bb-logout-confirm-modal> near the trigger — exactly
+    what LOGOUT_CONFIRM_BUTTON used to be (wrongly) scoped to."""
+    pages = {
+        "/dashboard": """
+        <html><body>
+          <bb-user-context-menu-container>
+            <div class="profile-dropdown dropdown">
+              <div role="button" aria-label="User Profile Actions" id="menu-toggle">Avatar</div>
+              <div id="menu" class="dropdown-menu" role="menu">
+                <button role="menuitem" data-role="logout" id="decoy">Tax Services</button>
+                <button role="menuitem" data-role="faqs" id="real-logout">Logout</button>
+              </div>
+            </div>
+            <bb-logout-confirm-modal></bb-logout-confirm-modal>
+          </bb-user-context-menu-container>
+          <script>
+            document.getElementById('menu-toggle').addEventListener('click', () => {
+              document.getElementById('menu').classList.add('show');
+            });
+            // Wrong data-role="logout" item -- must never be clicked.
+            document.getElementById('decoy').addEventListener('click', () => {
+              location.href = '/wrong-decoy-clicked';
+            });
+            // The real Logout item (data-role="faqs", confirmed real markup's
+            // own mislabeling) -- ng-bootstrap portals the confirm dialog to
+            // a standalone <ngb-modal-window> appended at the end of <body>,
+            // detached from <bb-logout-confirm-modal> near the trigger.
+            document.getElementById('real-logout').addEventListener('click', () => {
+              const modal = document.createElement('ngb-modal-window');
+              modal.className = 'd-block modal';
+              modal.innerHTML = '<p>Are you sure you want to logout?</p>'
+                + '<button id="confirm-logout">Logout</button>'
+                + '<button id="confirm-cancel">Cancel</button>';
+              document.body.appendChild(modal);
+              document.getElementById('confirm-logout').addEventListener('click', () => {
+                location.href = '/login';
+              });
+            });
+          </script>
+        </body></html>
+        """,
+        "/login": "<html><body><h1>Please log in again</h1></body></html>",
+        "/wrong-decoy-clicked": "<html><body><h1>clicked the wrong menu item</h1></body></html>",
+    }
+
+    server = _make_server(pages)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/dashboard")
+
+            navigate.logout(page)
+
+            assert "/login" in page.url
+            browser.close()
+    finally:
+        server.shutdown()

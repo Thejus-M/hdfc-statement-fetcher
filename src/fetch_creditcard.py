@@ -106,6 +106,15 @@ ROW_SELECTOR = 'table[aria-label="Settled transactions table"] tr.table-data-row
 INFINITE_SCROLL_CONTAINER = ".infinite-scroll-wrapper"
 MAX_SCROLLS = 80  # safety cap; 90 days of history is nowhere near this many scrolls
 
+# Confirmed real markup (captured from the Platinum card, which had no
+# settled transactions this billing cycle): when there's nothing to show,
+# the table doesn't render at all — an info alert does instead:
+#   <bb-alert-ui modifier="info">...<p>You've got no settled transactions
+#   yet!</p>...</bb-alert-ui>
+# A legitimate empty state, not a selector mismatch — must be checked
+# before treating `count == 0` as something to warn/dump about.
+NO_SETTLED_TRANSACTIONS_SELECTOR = 'bb-alert-ui:has-text("no settled transactions")'
+
 _LAST_PAYMENT_RE = re.compile(r"Last Payment:\s*(.+?)\s+on\s+(.+)", re.IGNORECASE)
 
 
@@ -158,6 +167,10 @@ def fetch_creditcard_rows(
     count = rows.count()
 
     if count == 0:
+        if page.locator(NO_SETTLED_TRANSACTIONS_SELECTOR).count() > 0:
+            print("No settled transactions this cycle for this card.")
+            return []
+
         config.ensure_output_dir()
         debug_path = config.OUTPUT_DIR / "debug_creditcard.html"
         debug_path.write_text(page.content(), encoding="utf-8")
@@ -302,6 +315,61 @@ def fetch_creditcard_overview(page: Page, debug_suffix: str = "") -> dict:
         "last_payment_amount": last_payment_amount,
         "last_payment_date": last_payment_date,
     }
+
+
+UNSETTLED_ROW_SELECTOR = (
+    'bb-credit-card-unbilled-unsettled-transactions tr.table-data-row.d-md-table'
+)
+
+
+def fetch_creditcard_unsettled_rows(page: Page) -> list[dict]:
+    """Reads the current cycle's Unsettled transactions table — confirmed
+    real markup (captured from both cards): 4 desktop cells, date / merchant
+    / amount / dr-cr icon (no checkbox column, unlike the Settled table).
+    The mobile duplicate rows are excluded via the d-md-table selector.
+    Returns raw dicts in the same shape as fetch_creditcard_rows."""
+    rows = page.locator(UNSETTLED_ROW_SELECTOR)
+    out = []
+    for i in range(rows.count()):
+        cells = rows.nth(i).locator("td")
+        icon = cells.nth(3).locator("img")
+        out.append({
+            "date_text": cells.nth(0).inner_text().strip(),
+            "description_text": cells.nth(1).inner_text().strip().splitlines()[0].strip(),
+            "amount_text": cells.nth(2).inner_text().strip(),
+            "dr_cr_text": (icon.first.get_attribute("alt") or "") if icon.count() > 0 else "",
+        })
+    return out
+
+
+def dump_unsettled_transactions(page: Page, debug_suffix: str = "") -> None:
+    """Dumps the Unsettled sub-tab of Unbilled Transactions — no parsing
+    yet. Recent card spends in the current cycle live here, not in the
+    Settled table fetch_creditcard_rows reads, which is why they're
+    missing. Captured first so the real table markup can be confirmed
+    before writing a parser for it."""
+    config.ensure_output_dir()
+    suffix = f"_{debug_suffix}" if debug_suffix else ""
+    debug_path = config.OUTPUT_DIR / f"debug_unsettled{suffix}.html"
+    debug_path.write_text(page.content(), encoding="utf-8")
+    print(f"  Dumped Unsettled tab to {debug_path} (for recent card spends).")
+
+
+def dump_past_statements(page: Page, debug_suffix: str = "") -> None:
+    """Dumps the card's "Past Statements" tab — no parsing yet. The
+    Overview tab (fetch_creditcard_overview, above) has no bill-
+    generation-date or due-date field (confirmed: neither appears
+    anywhere in a captured Overview dump — see that function's
+    docstring), and a statement list is the most likely place those
+    actually live. Captured here the same way every other field in this
+    project was first confirmed — from real markup — rather than guessing
+    selectors blind. Once a real dump shows the shape, this becomes real
+    extraction like fetch_creditcard_overview()."""
+    config.ensure_output_dir()
+    suffix = f"_{debug_suffix}" if debug_suffix else ""
+    debug_path = config.OUTPUT_DIR / f"debug_past_statements{suffix}.html"
+    debug_path.write_text(page.content(), encoding="utf-8")
+    print(f"  Dumped Past Statements tab to {debug_path} (for bill generation/due date fields).")
 
 
 def _extract_row(row) -> dict:

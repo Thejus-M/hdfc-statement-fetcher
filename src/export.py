@@ -76,9 +76,21 @@ def merge_rows(existing: list[dict], new: list[dict]) -> list[dict]:
 _TABLE_WIDTHS = {"date": 10, "merchant": 42, "amount": 15, "last4": 6}
 
 
+def _group_indian(value: float) -> str:
+    """1234567.8 -> '12,34,567.80' (lakh/crore grouping)."""
+    int_part, dec_part = f"{abs(value):.2f}".split(".")
+    head, tail = int_part[:-3], int_part[-3:]
+    if head:
+        head = ",".join(
+            [head[::-1][i:i + 2][::-1] for i in range(0, len(head), 2)][::-1]
+        )
+        tail = head + "," + tail
+    return f"{tail}.{dec_part}"
+
+
 def _format_amount(amount: float) -> str:
     sign = "-" if amount < 0 else ""
-    return f"{sign}₹{abs(amount):,.2f}"  # ₹
+    return f"{sign}₹{_group_indian(amount)}"  # ₹
 
 
 def print_table(rows: list[dict], title: str) -> None:

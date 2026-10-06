@@ -20,16 +20,36 @@ NOT a <table>, it's a Backbase accordion list):
       </div>
       <span id="transaction-amount-type" class="d-none">Debit</span>
       <div id="transaction-amount-0">
+        <div class="me-2 d-inline-block credit-sign"
+             style="background-image: url(&quot;assets/.../credit-icon.svg&quot;);"> &nbsp;</div>
         <bb-custom-amount-ui>...₹129.00...</bb-custom-amount-ui>
         <div class="closing-balance">Closing balance ...₹16,517.54...</div>
       </div>
     </div>
 
 Notes:
-- The date/info/amount ids are numbered per row, but the hidden
-  Debit/Credit `<span>` reuses the same literal id on every row (an
-  Angular templating quirk) — scoping the locator to each row element
-  still finds the right one since Playwright searches descendants only.
+- CONFIRMED BUG, now worked around: the hidden `<span
+  id="transaction-amount-type" class="d-none">` is NOT a reliable Dr/Cr
+  signal — in two separate real captured dumps it read "Debit" on every
+  single row, including rows an actually-visible icon on the same page
+  (see below) shows as a credit. It isn't scraper misreading it
+  (confirmed: both `.inner_text()` and `.text_content()` return the same
+  literal "Debit" string for it — the markup itself always says that),
+  it's dead/unbound Angular markup on HDFC's own page. Never used for
+  direction any more — see `_extract_row()`.
+- The REAL, correctly-varying Dr/Cr signal lives on the little icon next
+  to the amount instead: a `<div class="... credit-sign">` or `<div
+  class="... debit-sign">`, whose `background-image` also points at
+  `credit-icon.svg`/`debit-icon.svg` — same two-icon-class idiom
+  `fetch_creditcard.py` already reads correctly for credit cards (that
+  one's `<img alt="debit icon">`), confirming this was the right kind of
+  signal to use all along, just in the wrong place for savings rows.
+- The date/info/amount ids are numbered per row, but the dead Debit/
+  Credit `<span>` (and, confirmed the same way, the credit-sign/
+  debit-sign div) reuses the same literal id/class pattern on every row
+  (an Angular templating quirk) — scoping the locator to each row
+  element still finds the right one since Playwright searches
+  descendants only.
 - The amount div also contains the running "Closing balance" as a second
   amount — split on that label's text before parsing to avoid picking it
   up by mistake.
@@ -55,6 +75,33 @@ NEXT_PAGE_LINK = 'li.page-item:not(.disabled) a[aria-label="Next"]'
 MAX_PAGES = 60  # safety cap; 90 days of history is nowhere near this many pages
 
 _ACCOUNT_ID_RE = re.compile(r"selectedAccount=([0-9a-fA-F-]+)")
+
+
+_BALANCE_LABEL = "Closing balance"
+_BALANCE_RE = re.compile(r"[\d,]+\.?\d*")
+
+
+def fetch_savings_balance(page: Page) -> float | None:
+    """Reads the current account balance off the most recent transaction
+    row's "Closing balance" figure (see this module's docstring for the
+    real markup — it's the second amount inside the same
+    transaction-amount-N div the transaction amount itself comes from).
+    Returns None if there are no rows, or the label isn't present (e.g.
+    HDFC changes the markup, or an account with zero transaction history
+    — unconfirmed whether it ever omits this label on a real account).
+    Only reads whatever page is already showing — no pagination walk, the
+    first (newest) row's balance is always the current one."""
+    items = page.locator(ROW_SELECTOR)
+    if items.count() == 0:
+        return None
+    amount_container_text = items.first.locator('div[id^="transaction-amount-"]').first.inner_text()
+    if _BALANCE_LABEL not in amount_container_text:
+        return None
+    balance_text = amount_container_text.split(_BALANCE_LABEL, 1)[1]
+    match = _BALANCE_RE.search(balance_text)
+    if not match:
+        return None
+    return float(match.group().replace(",", ""))
 
 
 def fetch_savings_last4(page: Page) -> str:
@@ -163,8 +210,23 @@ def _extract_row(item) -> dict:
     amount_container_text = item.locator('div[id^="transaction-amount-"]').first.inner_text()
     amount_text = amount_container_text.split("Closing balance")[0].strip()
 
-    type_span = item.locator('span[id="transaction-amount-type"]')
-    dr_cr_text = type_span.first.inner_text().strip() if type_span.count() > 0 else ""
+    # The hidden `transaction-amount-type` span is NOT used — confirmed
+    # from two real captured dumps that it reads the literal string
+    # "Debit" on every single row regardless of actual direction (see
+    # module docstring). The real signal is the credit-sign/debit-sign
+    # icon rendered right next to the amount, which varies correctly per
+    # row in both dumps — same credit-icon.svg/debit-icon.svg idiom
+    # fetch_creditcard.py already reads correctly via its `<img alt="...
+    # icon">`, just via a CSS class here instead of an alt attribute.
+    sign_icon = item.locator(
+        'div[id^="transaction-amount-"] .credit-sign, '
+        'div[id^="transaction-amount-"] .debit-sign'
+    )
+    if sign_icon.count() > 0:
+        icon_class = sign_icon.first.get_attribute("class") or ""
+        dr_cr_text = "Credit" if "credit-sign" in icon_class else "Debit"
+    else:
+        dr_cr_text = ""
 
     return {
         "date_text": date_text,

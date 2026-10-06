@@ -32,6 +32,24 @@ def test_parse_amount_embedded_sign_fallback():
     assert parse_amount("55.40") == -55.40
 
 
+def test_parse_amount_channel_prefix_fallback_when_dr_cr_text_empty():
+    # dr_cr_text came back empty (e.g. the hidden Debit/Credit span hadn't
+    # data-bound yet) -> fall back to the channel-routed description's own
+    # embedded CR/DR marker instead of defaulting to debit.
+    assert parse_amount("45,000.00", "", "NEFT CR-ICICI-SALARY SEP26") == 45000.00
+    assert parse_amount("1,200.00", "", "IMPS DR-SOME BANK-PAYMENT") == -1200.00
+    # an explicit dr_cr_text still wins over the description, even if they'd
+    # disagree (dr_cr_text is the dedicated, normally-reliable signal).
+    assert parse_amount("500.00", "Dr", "NEFT CR-SOMETHING") == -500.00
+
+
+def test_parse_amount_channel_prefix_does_not_misfire_on_merchant_name():
+    # "DR" appearing inside an ordinary merchant name (not a channel
+    # prefix at the start of the description) must not be mistaken for a
+    # Dr/Cr marker -> still falls through to the debit default.
+    assert parse_amount("300.00", "", "DR REDDY LABS PHARMACY") == -300.00
+
+
 def test_make_row_id_is_stable_and_distinct():
     a = make_row_id("2026-09-10", "Trader Joe's", "42.17", "Dr")
     b = make_row_id("2026-09-10", "Trader Joe's", "42.17", "Dr")
