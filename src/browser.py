@@ -1,4 +1,4 @@
-"""Shared Playwright context: a headless Chromium session, reused across runs.
+"""Shared Playwright context: a fresh headless Chromium session per run.
 
 Headless is what HDFC's login and data pages accept with the desktop
 user-agent below, and it never opens a window on screen. The QR step has
@@ -9,9 +9,11 @@ handles a password. It only manages the browser/session lifecycle.
 """
 from __future__ import annotations
 
-from playwright.sync_api import BrowserContext, Page, Playwright
+from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
-from . import config
+from .guard import install_page_guards, launch_with_install
+
+from . import config, status
 
 
 # HDFC returns 403 to Playwright's default headless user-agent, but serves the
@@ -22,28 +24,23 @@ _DESKTOP_USER_AGENT = (
 )
 
 
-def open_context(playwright: Playwright) -> tuple[BrowserContext, Page]:
-    """Launches a headless Chromium (no window), restoring a saved session if
-    we have one. Returns (context, page) — caller is responsible for closing
-    the context when done.
-    """
+def open_context(playwright: Playwright) -> tuple[Browser, BrowserContext, Page]:
+    """Launches a headless Chromium (no window) with a fresh context. Returns
+    (browser, context, page); the caller closes both."""
     # channel="chromium" is Chromium's full headless mode.
-    browser = playwright.chromium.launch(
+    browser = launch_with_install(lambda: playwright.chromium.launch(
         headless=True,
         channel="chromium",
         args=["--disable-blink-features=AutomationControlled"],
-    )
-    storage_state = (
-        str(config.SESSION_STATE_PATH) if config.SESSION_STATE_PATH.exists() else None
-    )
+    ), status.write)
     context = browser.new_context(
-        storage_state=storage_state,
         user_agent=_DESKTOP_USER_AGENT,
         viewport={"width": 1366, "height": 900},
         device_scale_factor=3,
     )
     page = context.new_page()
-    return context, page
+    install_page_guards(context, page)
+    return browser, context, page
 
 
 def save_session(context: BrowserContext) -> None:

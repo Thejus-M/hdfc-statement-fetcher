@@ -6,9 +6,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from src.browser import looks_logged_out
+from src import login as login_mod
+from src.guard import FetchError
 from src.login import _interactive_qr_login
 
 
@@ -33,12 +34,31 @@ def test_looks_logged_out_false_for_dashboard_paths():
     )
 
 
-def test_interactive_qr_login_raises_clear_error_on_timeout():
-    """If the dashboard-ready selector never appears (QR not scanned in
-    time, or HDFC changed its post-login markup), this should fail loudly
-    with a clear message — not hang forever or silently continue."""
+def test_interactive_qr_login_raises_clear_error_when_qr_not_scanned(monkeypatch):
+    """If the QR is never scanned, the wait ends with a clear message after
+    the timeout — not a hang, and not a silent continue."""
+    monkeypatch.setattr(login_mod, "QR_LOGIN_TIMEOUT_MS", 0)
     page = _fake_page("https://now.hdfc.bank.in/retail-app/login")
-    page.wait_for_selector.side_effect = PlaywrightTimeoutError("Timeout 240000ms exceeded")
+    page.url = "https://now.hdfc.bank.in/auth/realms/login"
+    page.locator.return_value.count.return_value = 0
+    qr_img = MagicMock()
+    qr_img.count.return_value = 0
 
-    with pytest.raises(RuntimeError, match="Timed out"):
-        _interactive_qr_login(page)
+    with pytest.raises(FetchError, match="wasn't scanned"):
+        _interactive_qr_login(page, qr_img)
+
+
+def test_interactive_qr_login_stops_at_once_on_login_error(monkeypatch):
+    """HDFC's login error modal ends the wait immediately with its text."""
+    page = _fake_page("https://now.hdfc.bank.in/auth/realms/login")
+    page.url = "https://now.hdfc.bank.in/auth/realms/login"
+
+    def locator(selector):
+        loc = MagicMock()
+        loc.count.return_value = 1 if "generalError" in selector else 0
+        loc.first.inner_text.return_value = "Something went wrong" if "Message" in selector else "Error"
+        return loc
+    page.locator.side_effect = locator
+
+    with pytest.raises(FetchError, match="Something went wrong"):
+        _interactive_qr_login(page, MagicMock())

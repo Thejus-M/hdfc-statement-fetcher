@@ -5,6 +5,8 @@ committed). Guards against future edits accidentally breaking the
 selectors that were verified against the real site.
 """
 import sys
+
+import pytest
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -17,6 +19,7 @@ from src import config
 from src.fetch_creditcard import ROW_SELECTOR as CC_ROW_SELECTOR
 from src.fetch_creditcard import _extract_row as extract_cc_row
 from src.fetch_creditcard import fetch_creditcard_rows
+from src.guard import FetchError
 from src.fetch_savings import ROW_SELECTOR as SAVINGS_ROW_SELECTOR
 from src.fetch_savings import _extract_row as extract_savings_row
 from src.fetch_savings import fetch_savings_balance, fetch_savings_last4
@@ -173,6 +176,11 @@ def test_savings_and_creditcard_markup_extraction():
 
     assert debit["date"] == "2026-09-05"
     assert debit["amount"] == -250.00
+    # The running balance printed beside the amount, kept per row so the
+    # widget can show it and a fetch can check the chain against its amounts.
+    assert debit["balance"] == 10000.00
+    assert credit["balance"] == 10250.00
+    assert unprefixed_credit["balance"] == 10338.00
     assert debit["merchant"] == "UPI-FAKE MERCHANT-fake@okhdfc-FDRL0001111-123456789-GROCERY"
 
     assert credit["date"] == "2026-09-04"
@@ -201,8 +209,9 @@ def test_savings_and_creditcard_markup_extraction():
 def test_creditcard_wrong_page_guard(tmp_path, monkeypatch, capsys):
     """If fetch_creditcard_rows() is handed the savings page by mistake
     (e.g. the user stayed on/returned to it instead of navigating to the
-    credit card page), it should say so distinctly instead of claiming
-    HDFC changed its markup.
+    credit card page), it should stop and say so distinctly — not report
+    0 card rows (which would silently skip the card) or claim HDFC changed
+    its markup.
     """
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
 
@@ -216,10 +225,8 @@ def test_creditcard_wrong_page_guard(tmp_path, monkeypatch, capsys):
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{port}/savings")
-            rows = fetch_creditcard_rows(page)
+            with pytest.raises(FetchError, match="looks like the savings"):
+                fetch_creditcard_rows(page)
             browser.close()
     finally:
         server.shutdown()
-
-    assert rows == []
-    assert "looks like the savings" in capsys.readouterr().out

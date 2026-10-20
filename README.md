@@ -28,6 +28,13 @@ uv pip install -r requirements.txt --python .venv/bin/python
 cp .env.example .env   # edit HDFC_SAVINGS_ACCOUNT_ID if you use more than one account
 ```
 
+Playwright ties each of its releases to one browser build, and rebuilding
+the venv installs the newest playwright, so the browser in
+`~/.cache/ms-playwright` goes out of date on its own. The run downloads the
+build it needs when it is missing (`guard.launch_with_install`), which is
+why a first fetch after an upgrade can take a few minutes; the
+`playwright install` line above just does it up front.
+
 ## Run
 
 ```bash
@@ -157,13 +164,41 @@ adjust `ROW_SELECTOR` / `_extract_row()` in the relevant script.
   at least one settled transaction that cycle (confirmed: the Platinum
   card had none, and "Total Spent" was simply absent while "Unbilled
   Amount" still showed ₹0.00) — so `spent_this_cycle` in the final
-  result prefers "Unbilled Amount". No due-date field was found anywhere
-  on either card's Overview tab; both currently show "Upcoming Payment"
-  as ₹0.00 with nothing due, so whether/where a due date appears once a
-  bill with a nonzero amount is actually outstanding is unconfirmed.
+  result prefers "Unbilled Amount". The block carries no date field of
+  its own, only the wording "Billing cycle : 5th of every month" and
+  "Due on 25th Nov" beside the amount; the real dates are worked out from
+  those two strings in `txdb.ingest.bill_dates`.
   Always dumps `output/debug_overview_<last4>.html` (even on success) so
-  a gap in that case can be fixed from real markup the same way the
-  credit-card row selector was fixed earlier.
+  a gap can be fixed from real markup the same way the credit-card row
+  selector was fixed earlier.
+- **The split behind the total (`_outstanding_summary()`)**: the Overview
+  tab's second block, "Outstanding Summary", confirmed on both live
+  cards — "Last Statement Amount" (the bill that has to be cleared),
+  "Payments, Refunds and Other Credits (Unbilled)" (money already paid
+  into the card, printed with a minus in its own `<span>`), "Purchases
+  and Other Debits (Unbilled)" (this cycle's spend, i.e. next month's
+  bill) and "Loans and/or unsettled transactions". They add up:
+  `last statement - credits + purchases + unsettled = Total Outstanding`
+  (₹4,120.00 - ₹3,610.00 + ₹0.00 + ₹0.38 = ₹510.38 on one live card).
+  That last ₹0.38 is why "Upcoming Payment" (₹510.00) is short of the
+  outstanding total — HDFC rounds the ask to whole rupees. The block
+  ships collapsed in the DOM, so it is read with `text_content()`, not
+  `inner_text()`. The widget shows these as "Pay now" and "next bill".
+- **The limit (`_limits()`)**: "Available Limit" printed on the card
+  visual (`p.available-limit`) and "Credit Limit Total" in its own
+  accordion (`.card-detail-credit-limit`). Both cards on this account
+  report the same two figures, and total minus available equals the two
+  cards' outstanding added together — the limit is one shared pool, not
+  one limit per card, which is why the widget shows it once for the
+  section rather than once per row.
+- **Running balance per row**: the savings statement prints "Closing
+  balance ₹X" beside each row's amount; `_extract_row` keeps it and
+  `normalize_row` parses it into the row's `balance`, so every saved
+  transaction carries the balance it left behind (a credit-card row has
+  none). After a successful run the fetcher reconciles those balances
+  against their own amounts — consecutive rows must differ by exactly
+  the amount between them, and the newest must equal the account's
+  current balance — and says so in its done message when they disagree.
 - Credentials: none stored (QR login). If password-based login is ever
   needed instead, revisit secure storage (OS keyring) rather than `.env`.
 - Wiring this output into the `omarchy-transactions` widget's data source

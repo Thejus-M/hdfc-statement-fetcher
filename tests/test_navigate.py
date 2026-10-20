@@ -406,3 +406,37 @@ def test_logout_real_selectors_against_confirmed_markup_shape():
             browser.close()
     finally:
         server.shutdown()
+
+
+def test_open_settled_tab_switches_from_unsettled():
+    """A live run stayed on the Unsettled sub-tab and read 0 settled rows.
+    open_settled_tab must click Settled (not "Unsettled", which also
+    contains the word) and wait for its table."""
+    page_html = """
+    <html><body>
+    <bb-credit-card-unbilled-tabs>
+      <button id="s" onclick="show('settled')"><span>Settled</span></button>
+      <button id="u" class="active" onclick="show('unsettled')"><span>Unsettled</span></button>
+    </bb-credit-card-unbilled-tabs>
+    <div id="area"><table aria-label="Unsettled transactions table"></table></div>
+    <script>
+      function show(which) {
+        document.getElementById('s').classList.toggle('active', which === 'settled');
+        document.getElementById('u').classList.toggle('active', which === 'unsettled');
+        setTimeout(() => {
+          document.getElementById('area').innerHTML = which === 'settled'
+            ? '<table aria-label="Settled transactions table"><tr class="table-data-row d-md-table"><td>x</td></tr></table>'
+            : '<table aria-label="Unsettled transactions table"></table>';
+        }, 300);
+      }
+    </script>
+    </body></html>
+    """
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content(page_html)
+        navigate.open_settled_tab(page)
+        assert page.locator("#s").get_attribute("class") == "active"
+        assert page.locator('table[aria-label="Settled transactions table"] tr').count() == 1
+        browser.close()

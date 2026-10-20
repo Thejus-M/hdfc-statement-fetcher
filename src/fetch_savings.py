@@ -62,10 +62,13 @@ Notes:
 from __future__ import annotations
 
 import re
+import time
 
-from playwright.sync_api import Page
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config
+from .guard import FetchError
 from .browser import click_via_js
 from .parse_rows import make_row_id, parse_date
 
@@ -120,6 +123,7 @@ def fetch_savings_rows(
     last4: str = "",
     existing_ids: set[str] | None = None,
     cutoff_date: str | None = None,
+    known_stop_before: str | None = None,
 ) -> list[dict]:
     """Scrapes the transaction list starting on whatever page is currently
     visible, then walks forward through HDFC's page-numbered pagination
@@ -149,22 +153,24 @@ def fetch_savings_rows(
 
     all_raw: list[dict] = []
 
-    for _ in range(MAX_PAGES):
-        page.wait_for_timeout(1000)  # let any in-flight XHR finish rendering
-
+    for page_number in range(1, MAX_PAGES + 1):
         items = page.locator(ROW_SELECTOR)
+        try:
+            items.first.wait_for(state="attached", timeout=20_000)
+        except PlaywrightTimeoutError:
+            pass
         count = items.count()
 
         if count == 0:
             config.ensure_output_dir()
             debug_path = config.OUTPUT_DIR / "debug_savings.html"
             debug_path.write_text(page.content(), encoding="utf-8")
-            print(
-                f"No rows matched selector {ROW_SELECTOR!r}. "
-                f"Dumped the rendered page to {debug_path} — share it back "
-                f"so the selector can be fixed."
+            # An empty list on page 1 is either no transactions at all or a
+            # changed page; saying "0 new" would hide the second case.
+            raise FetchError(
+                f"No savings transactions were found on page {page_number} "
+                f"(page saved to output/{debug_path.name})."
             )
-            break
 
         stop = False
         for i in range(count):
@@ -183,8 +189,15 @@ def fetch_savings_rows(
                 raw["dr_cr_text"], last4,
             )
             if row_id in existing_ids:
-                stop = True
-                break
+                # Rows are listed by transaction date, but post late (card
+                # spends settle days later), so a new row can sit below a
+                # saved one. With `known_stop_before` (ISO date), saved rows
+                # are skipped and the walk only stops at a saved row older
+                # than it. Without it: stop at the first saved row.
+                if known_stop_before is None or (date_iso and date_iso < known_stop_before):
+                    stop = True
+                    break
+                continue
 
             all_raw.append(raw)
 
@@ -195,10 +208,29 @@ def fetch_savings_rows(
         if next_link.count() == 0:
             break  # no more pages
 
+        before = items.first.inner_text()
         click_via_js(page, NEXT_PAGE_LINK)
-        page.wait_for_timeout(500)
+        _wait_for_new_page(page, before)
+    else:
+        print(f"Stopped after {MAX_PAGES} pages; older savings rows weren't read.")
 
     return all_raw
+
+
+def _wait_for_new_page(page: Page, before: str, timeout_s: float = 30) -> None:
+    """Waits until the first row differs from `before`: a fixed sleep let a
+    slow page be read twice and the next one skipped. Polls from Python so
+    it also works when Next is a full page load."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            rows = page.locator(ROW_SELECTOR)
+            if rows.count() and rows.first.inner_text(timeout=2000) != before:
+                return
+        except PlaywrightError:
+            pass  # mid-navigation
+        time.sleep(0.25)
+    raise FetchError("The next page of savings transactions didn't load.")
 
 
 def _extract_row(item) -> dict:
@@ -208,7 +240,14 @@ def _extract_row(item) -> dict:
     description_text = info_text.splitlines()[0].strip() if info_text else ""
 
     amount_container_text = item.locator('div[id^="transaction-amount-"]').first.inner_text()
-    amount_text = amount_container_text.split("Closing balance")[0].strip()
+    amount_text = amount_container_text.split(_BALANCE_LABEL)[0].strip()
+    # The same container carries the running balance after this transaction
+    # ("… Closing balance ₹16,517.54"). fetch_savings_balance reads it off
+    # the newest row for the account's current balance; kept per row as well
+    # so every transaction can show the balance it left behind, and so a
+    # fetch can check the chain against its own amounts.
+    closing_balance_text = (amount_container_text.split(_BALANCE_LABEL, 1)[1].strip()
+                            if _BALANCE_LABEL in amount_container_text else "")
 
     # The hidden `transaction-amount-type` span is NOT used — confirmed
     # from two real captured dumps that it reads the literal string
@@ -233,4 +272,5 @@ def _extract_row(item) -> dict:
         "description_text": description_text,
         "amount_text": amount_text,
         "dr_cr_text": dr_cr_text,
+        "closing_balance_text": closing_balance_text,
     }

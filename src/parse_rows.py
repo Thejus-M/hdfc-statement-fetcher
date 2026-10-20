@@ -100,18 +100,33 @@ def make_row_id(*parts: str) -> str:
     return digest[:16]
 
 
+def parse_balance(balance_text: str) -> float | None:
+    """'₹16,517.54' -> 16517.54, and None when there is no figure in it (a
+    row scraped from a page that doesn't print a running balance)."""
+    if not balance_text:
+        return None
+    match = _AMOUNT_RE.search(str(balance_text).replace(",", ""))
+    if not match:
+        return None
+    value = float(match.group())
+    return -value if "-" in str(balance_text) and value > 0 else value
+
+
 def normalize_row(
     *,
     date_text: str,
     description_text: str,
     amount_text: str,
     dr_cr_text: str = "",
+    closing_balance_text: str = "",
     account_type: str,
     last4: str,
     bank: str = "HDFC",
     currency: str = "INR",
 ) -> dict:
-    """Raw scraped strings -> the Model.js row shape."""
+    """Raw scraped strings -> the Model.js row shape. `closing_balance_text`
+    is the running balance printed beside the amount on a savings row; a
+    credit-card row has none and leaves `balance` None."""
     date_iso = parse_date(date_text)
     amount = parse_amount(amount_text, dr_cr_text, description_text)
     merchant = " ".join(description_text.split())  # collapse odd whitespace
@@ -129,4 +144,5 @@ def normalize_row(
         "source": "bank-scrape",
         "rawStatementRowId": row_id,
         "tracked": False,
+        "balance": parse_balance(closing_balance_text),
     }

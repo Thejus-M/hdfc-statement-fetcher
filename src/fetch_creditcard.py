@@ -99,6 +99,7 @@ import re
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config
+from .guard import FetchError
 from . import fetch_savings
 from .parse_rows import make_row_id, parse_date
 
@@ -147,6 +148,7 @@ def fetch_creditcard_rows(
     last4: str = "",
     existing_ids: set[str] | None = None,
     cutoff_date: str | None = None,
+    known_stop_before: str | None = None,
 ) -> list[dict]:
     """Scrapes credit card statement rows, scrolling HDFC's infinite-scroll
     container to load further rows, stopping as soon as any of these is
@@ -161,8 +163,6 @@ def fetch_creditcard_rows(
     never page.goto() here (see fetch_savings.py docstring).
     """
     existing_ids = existing_ids or set()
-    page.wait_for_timeout(1000)  # let any in-flight XHR finish rendering
-
     rows = page.locator(ROW_SELECTOR)
     count = rows.count()
 
@@ -175,20 +175,18 @@ def fetch_creditcard_rows(
         debug_path = config.OUTPUT_DIR / "debug_creditcard.html"
         debug_path.write_text(page.content(), encoding="utf-8")
 
+        # Neither rows nor HDFC's "no settled transactions" message: the
+        # wrong tab or changed markup. Reporting 0 rows here would silently
+        # skip the card (it did once), so stop instead.
         if page.locator(fetch_savings.ROW_SELECTOR).count() > 0:
-            print(
-                "No rows matched the credit card selector, but this looks "
-                "like the savings/current account page, not the credit "
-                "card page — you may still be on the wrong tab. Navigate "
-                "to the credit card statement page and try again."
+            raise FetchError(
+                "No credit card rows found, and this looks like the savings "
+                "account page — the card page wasn't reached."
             )
-        else:
-            print(
-                f"No rows matched selector {ROW_SELECTOR!r}. "
-                f"Dumped the rendered page to {debug_path} — share it back "
-                f"so the selector can be fixed."
-            )
-        return []
+        raise FetchError(
+            "The card's Settled transactions table wasn't found "
+            f"(page saved to output/{debug_path.name})."
+        )
 
     all_raw: list[dict] = []
     processed = 0
@@ -214,8 +212,16 @@ def fetch_creditcard_rows(
                 raw["dr_cr_text"], last4,
             )
             if row_id in existing_ids:
-                stop = True
-                break
+                # Rows are listed by transaction date, but post late (card
+                # spends settle days later), so a new row can sit below a
+                # saved one. With `known_stop_before` (ISO date), saved rows
+                # are skipped and the walk only stops at a saved row older
+                # than it. Without it: stop at the first saved row.
+                if known_stop_before is None or (date_iso and date_iso < known_stop_before):
+                    stop = True
+                    break
+                processed += 1
+                continue
 
             all_raw.append(raw)
             processed += 1
@@ -272,6 +278,69 @@ def _amount_near_label(page: Page, label_text: str) -> str:
     return amt.first.inner_text().strip() if amt.count() > 0 else ""
 
 
+# The "Outstanding Summary" accordion, the second block on the Overview tab:
+# how the total splits into the bill already generated, what has been paid
+# against it, and the spend that becomes next month's bill. Anchored on the
+# accordion's own arialabel so one card's block can't be read off another's.
+_OUTSTANDING_ROWS = ("bb-credit-card-accordion-card[arialabel='Outstanding Summary'] "
+                     ".outstanding-summary div.row")
+# Matched as lowercase substrings of the row's label column.
+_OUTSTANDING_LABELS = (
+    ("last_statement_amount", "last statement amount"),
+    ("unbilled_credits", "credits (unbilled)"),
+    ("unbilled_purchases", "purchases and other debits"),
+    ("unsettled_amount", "loans and/or unsettled"),
+)
+
+
+def _clean(text: str | None) -> str:
+    """Collapse the markup's non-breaking spaces and line breaks."""
+    return " ".join((text or "").replace("\xa0", " ").split())
+
+
+def _outstanding_summary(page: Page) -> dict:
+    """The four rows of the Outstanding Summary block, as display strings:
+    "₹4,120.00" and, for a credit, "- ₹3,610.00" (the minus is a separate
+    span before the amount, so reading the whole value column keeps it).
+    They add up: last statement - credits + purchases + unsettled = Total
+    Outstanding. A row that isn't there stays "", like every other field
+    here. Reads text_content, not inner_text: the accordion ships collapsed,
+    and a hidden element's inner_text is empty."""
+    found = {key: "" for key, _ in _OUTSTANDING_LABELS}
+    rows = page.locator(_OUTSTANDING_ROWS)
+    for i in range(min(rows.count(), 12)):
+        columns = rows.nth(i).locator("xpath=./div")
+        if columns.count() < 2:
+            continue
+        label = _clean(columns.nth(0).text_content()).lower()
+        for key, needle in _OUTSTANDING_LABELS:
+            if needle in label and not found[key]:
+                found[key] = _clean(columns.nth(1).text_content())
+    return found
+
+
+# The card's limit, from two places on the Overview tab: the available
+# figure printed on the card visual itself, and the total in the "Credit
+# Limit" accordion's header. Both cards of this account report the same two
+# numbers — the limit is one shared pool, not one limit each (confirmed:
+# total minus available equals the two cards' outstanding added together).
+_AVAILABLE_LIMIT = ".bb-custom-payment-card p.available-limit bb-custom-amount-ui"
+_CREDIT_LIMIT_TOTAL = ".card-detail-credit-limit bb-custom-amount-ui"
+
+
+def _limits(page: Page) -> dict:
+    """{"credit_limit_total": "₹1,60,000.00", "available_limit": "₹1,41,380.15"},
+    either value "" when its element isn't on the page. text_content for the
+    same reason as the Outstanding Summary block: these accordions render
+    collapsed."""
+    out = {}
+    for key, selector in (("credit_limit_total", _CREDIT_LIMIT_TOTAL),
+                          ("available_limit", _AVAILABLE_LIMIT)):
+        found = page.locator(selector)
+        out[key] = _clean(found.first.text_content()) if found.count() else ""
+    return out
+
+
 def _badge_near_label(page: Page, label_text: str) -> str:
     block = _col12_block(page, label_text)
     if block is None:
@@ -307,14 +376,29 @@ def fetch_creditcard_overview(page: Page, debug_suffix: str = "") -> dict:
 
     last_payment_amount, last_payment_date = _last_payment(page)
 
-    return {
+    overview = {
         "unbilled_amount": _amount_near_label(page, "Unbilled Amount"),
         "total_outstanding": _amount_near_label(page, "Total Outstanding"),
         "upcoming_payment_due": _amount_near_label(page, "Upcoming Payment"),
         "payment_status": _badge_near_label(page, "Upcoming Payment"),
         "last_payment_amount": last_payment_amount,
         "last_payment_date": last_payment_date,
+        # "Billing cycle : 5th of every month" (header) and "Due on 25th Nov"
+        # (beside the Upcoming Payment amount): the bill's generation day and
+        # last day to pay. The dates are worked out in txdb.ingest.bill_dates.
+        "billing_cycle": _first_text(page, "p:has-text('Billing cycle')"),
+        "due_text": _first_text(page, "span.bb-subtitle:has-text('Due on')"),
     }
+    # last_statement_amount / unbilled_credits / unbilled_purchases /
+    # unsettled_amount: the split behind "Total Outstanding".
+    overview.update(_outstanding_summary(page))
+    overview.update(_limits(page))
+    return overview
+
+
+def _first_text(page: Page, selector: str) -> str:
+    loc = page.locator(selector)
+    return " ".join(loc.first.inner_text().split()) if loc.count() else ""
 
 
 UNSETTLED_ROW_SELECTOR = (

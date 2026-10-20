@@ -192,3 +192,43 @@ def test_fetch_creditcard_rows_stops_at_cutoff_date_before_scrolling_further():
         server.shutdown()
 
     assert [r["description_text"] for r in raw] == ["Newest Purchase"]
+
+
+def _cc_raw_id(date_text, description, amount):
+    return make_row_id(date_text, description, amount, "debit icon", "4321")
+
+
+def test_fetch_creditcard_rows_finds_late_settled_row_below_a_saved_one():
+    """Card spends settle days late but are listed by transaction date, so a
+    new row (04 Oct) can sit below a row saved on an earlier run (05 Oct).
+    The old "stop at the first saved row" lost it forever; within the
+    overlap window saved rows are skipped instead."""
+    saved = {_cc_raw_id("05 Oct 2026", "Newest Purchase", "₹30.00")}
+    server = _make_server({"/cc": CREDITCARD_SCROLL_PAGE})
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/cc")
+            raw = fetch_creditcard_rows(page, last4="4321", existing_ids=saved, known_stop_before="2026-09-28")
+            browser.close()
+    finally:
+        server.shutdown()
+
+    assert [r["description_text"] for r in raw] == ["Older Purchase"]
+
+
+def test_fetch_creditcard_rows_stops_at_saved_row_older_than_overlap():
+    saved = {_cc_raw_id("04 Oct 2026", "Older Purchase", "₹40.00")}
+    server = _make_server({"/cc": CREDITCARD_SCROLL_PAGE})
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/cc")
+            raw = fetch_creditcard_rows(page, last4="4321", existing_ids=saved, known_stop_before="2026-10-05")
+            browser.close()
+    finally:
+        server.shutdown()
+
+    assert [r["description_text"] for r in raw] == ["Newest Purchase"]

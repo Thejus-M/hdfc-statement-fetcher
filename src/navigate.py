@@ -267,24 +267,49 @@ def open_unbilled_tab(page: Page) -> None:
 
     _click(page, UNBILLED_TAB_LINK)
     page.wait_for_url("**/view-cc-summary/unbilled-transactions**", timeout=15_000)
-    page.wait_for_timeout(1500)
-    # No click needed for the "Settled" sub-tab — confirmed already active.
+    # The sub-tab and its table are waited for by open_settled_tab().
 
 
-UNSETTLED_TAB_BUTTON = 'bb-credit-card-unbilled-tabs button:has-text("Unsettled")'
+# The Unbilled view's two sub-tabs are plain <button>s. Matched on the exact
+# label: a :has-text("Settled") match would also hit "Unsettled".
+SETTLED_TAB_BUTTON = 'bb-credit-card-unbilled-tabs button:has(span:text-is("Settled"))'
+UNSETTLED_TAB_BUTTON = 'bb-credit-card-unbilled-tabs button:has(span:text-is("Unsettled"))'
+
+
+def _switch_sub_tab(page: Page, selector: str, label: str, ready: str) -> bool:
+    """Clicks a sub-tab, then waits until it is the active one and its
+    table (or its empty-state alert) shows. False if the tab isn't there."""
+    if page.locator(selector).count() == 0:
+        return False
+    _click(page, selector)
+    try:
+        page.wait_for_function(
+            """label => [...document.querySelectorAll('bb-credit-card-unbilled-tabs button')]
+                .some(b => b.classList.contains('active') && b.innerText.trim() === label)""",
+            arg=label, timeout=15_000)
+        page.wait_for_selector(ready, timeout=20_000)
+    except PlaywrightTimeoutError:
+        _dump_and_raise(page, f"debug_{label.lower()}_tab.html",
+                        f"The card's {label} tab didn't open (or its table never showed).")
+    return True
+
+
+def open_settled_tab(page: Page) -> None:
+    """Shows the Unbilled view's "Settled" sub-tab. The view doesn't always
+    open on it (a live run stayed on "Unsettled" and read 0 settled rows),
+    so it is always clicked and checked."""
+    from .fetch_creditcard import NO_SETTLED_TRANSACTIONS_SELECTOR, ROW_SELECTOR
+    if not _switch_sub_tab(page, SETTLED_TAB_BUTTON, "Settled", f"{ROW_SELECTOR}, {NO_SETTLED_TRANSACTIONS_SELECTOR}"):
+        # Older layout without sub-tabs: the Settled table shows directly.
+        page.wait_for_selector(f"{ROW_SELECTOR}, {NO_SETTLED_TRANSACTIONS_SELECTOR}", timeout=20_000)
 
 
 def open_unsettled_tab(page: Page) -> bool:
-    """Clicks the Unbilled Transactions view's "Unsettled" sub-tab (a plain
-    <button>, not a link — confirmed from the Settled tab's real markup,
-    which renders both side by side). Best-effort: returns False instead
-    of raising, so the caller can skip the dump rather than capture the
-    wrong tab. Used so recent unsettled card spends aren't missed."""
-    if page.locator(UNSETTLED_TAB_BUTTON).count() == 0:
-        return False
-    _click(page, UNSETTLED_TAB_BUTTON)
-    page.wait_for_timeout(1500)
-    return True
+    """Shows the "Unsettled" sub-tab (recent card spends not yet settled).
+    Returns False if this card's view has no such tab."""
+    from .fetch_creditcard import UNSETTLED_ROW_SELECTOR
+    return _switch_sub_tab(page, UNSETTLED_TAB_BUTTON, "Unsettled",
+                           f"{UNSETTLED_ROW_SELECTOR}, bb-credit-card-unbilled-unsettled-transactions bb-alert-ui")
 
 
 def open_past_statements_tab(page: Page) -> bool:

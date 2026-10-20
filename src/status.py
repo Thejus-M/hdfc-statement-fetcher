@@ -3,10 +3,10 @@ the widget shows the QR popup while stage == "qr-ready", and the message
 line otherwise. Written on every stage change, never read back here."""
 from __future__ import annotations
 
-import json
 from datetime import datetime
 
 from . import config
+from .guard import atomic_write_json
 
 STATUS_PATH = config.OUTPUT_DIR / "fetch-status.json"
 
@@ -20,12 +20,8 @@ def card_label(tile: dict, index: int) -> str:
 
 
 def write(stage: str, message: str = "", qr: str = "", card: str = "", step: str = "") -> None:
-    config.ensure_output_dir()
-    STATUS_PATH.write_text(
-        json.dumps(
-            {"stage": stage, "message": message, "qr": qr, "card": card, "step": step,
-             "updated": datetime.now().isoformat(timespec="seconds")},
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    """Written atomically, so the widget never reads a half-written file."""
+    atomic_write_json(STATUS_PATH, {
+        "stage": stage, "message": message, "qr": qr, "card": card, "step": step,
+        "updated": datetime.now().isoformat(timespec="seconds"),
+    }, mode=0o644)

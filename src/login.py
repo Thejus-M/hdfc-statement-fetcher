@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import subprocess
+import time
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import (
+    Browser,
     BrowserContext,
     Page,
     Playwright,
@@ -19,11 +23,16 @@ from playwright.sync_api import (
 
 from . import browser as browser_mod
 from . import config
-from . import status
+from . import popups, status
+from .guard import FetchError, fail, first_line
 
 # How long to wait for the post-QR-scan dashboard to load. Generous since a
 # human needs time to physically open their phone and scan the code.
 QR_LOGIN_TIMEOUT_MS = 240_000
+# HDFC's QR session limit is 300 s; at most this many "Refresh QR" clicks.
+MAX_QR_REFRESHES = 3
+# After the scan: how long post-login pages/nags may take to reach the dashboard.
+POST_LOGIN_TIMEOUT_S = 90
 
 # Present on every authenticated page captured so far (the "Cards" nav
 # dropdown toggle) — used as the "login succeeded" signal instead of a
@@ -31,82 +40,90 @@ QR_LOGIN_TIMEOUT_MS = 240_000
 _DASHBOARD_READY_SELECTOR = "#bb-menu-header-cards-button"
 
 
-def ensure_logged_in(playwright: Playwright) -> tuple[BrowserContext, Page]:
-    """Opens a session (reusing a saved one if present). Always does the
-    interactive QR wait on a brand-new session (no saved state yet) —
-    the URL heuristic alone isn't trusted for that case, since a fresh
-    unauthenticated browser landing anywhere unexpected must not be
-    mistaken for "already logged in". Only skips the wait when a saved
-    session exists AND the page doesn't look like a login page.
-    """
-    is_fresh_session = not config.SESSION_STATE_PATH.exists()
+def ensure_logged_in(playwright: Playwright) -> tuple[Browser, BrowserContext, Page]:
+    """Opens a fresh browser and logs in with a QR scan. A saved session is
+    never reused: every run logs out at the end (which kills the session on
+    HDFC's side), and HDFC force-logs-out on reload anyway."""
+    config.SESSION_STATE_PATH.unlink(missing_ok=True)
     status.write("opening-login", "Opening HDFC login…")
-    context, page = browser_mod.open_context(playwright)
-    page.goto(config.LOGIN_URL)
-    page.wait_for_timeout(3000)  # let the SPA render (QR code, or dashboard if session is valid)
-
-    # Best-effort: HDFC's real login page (confirmed from a captured debug
-    # dump) has a plain #username field (aria-label "Enter Customer ID/User
-    # ID"). Not required for QR login, but harmless to fill if provided.
-    if config.CUSTOMER_ID:
-        try:
-            page.locator("#username").fill(config.CUSTOMER_ID, timeout=3000)
-        except Exception:
-            pass
-
-    if is_fresh_session or browser_mod.looks_logged_out(page):
-        qr_path = _show_qr_code(page)
-        if qr_path:
-            status.write("qr-ready", "Scan this QR with your HDFC app.", qr=str(qr_path))
-        else:
-            status.write("waiting-login", "Finish login in the browser window.")
-        _interactive_qr_login(page)
-        (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
-        browser_mod.save_session(context)
-    else:
-        print("Reused saved session — already logged in.")
-
-    return context, page
-
-
-def _show_qr_code(page: Page) -> Path | None:
-    """Clicks the desktop QR tile, then reads the QR that pops up
-    (`img#qrImage`, a data-URL PNG). The code is decoded with zbarimg and
-    re-drawn by _render_qr in the widget's theme colours (QR_FG / QR_BG env,
-    set by the widget). Saved as output/qr.png — a login credential, so it's
-    removed once login succeeds. Returns None if any step fails; the wait
-    below still runs."""
-    config.ensure_output_dir()
-    (config.OUTPUT_DIR / "debug_login.html").write_text(page.content(), encoding="utf-8")
-
-    tile = page.locator('.desktop-only .qr-container[role="button"]:visible')
-    if tile.count() == 0:
-        print("No visible desktop QR tile — assuming the QR is already showing.")
-        return None
+    browser, context, page = browser_mod.open_context(playwright)
     try:
-        tile.first.click(timeout=5000)
-        qr_img = page.locator("img#qrImage:visible").first
-        qr_img.wait_for(state="visible", timeout=15000)
-    except PlaywrightTimeoutError:
-        print("The QR didn't appear after clicking the QR tile.")
-        return None
+        _open_login_page(page)
+        popups.check_login_blockers(page)
+        popups.close_cookie_banner(page)
+        qr_img = _open_qr(page)
+        _interactive_qr_login(page, qr_img)
+    except BaseException:
+        (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
+        raise
+    (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
+    return browser, context, page
 
-    src = qr_img.get_attribute("src") or ""
+
+def _open_login_page(page: Page) -> None:
+    """Loads the login page (retrying network failures twice) and waits for
+    the QR tile, the QR itself, or a blocking message."""
+    for attempt, pause in enumerate((10, 30, None)):
+        try:
+            response = page.goto(config.LOGIN_URL, wait_until="domcontentloaded", timeout=45_000)
+            if response is not None and response.status >= 400:
+                raise FetchError(f"HDFC returned HTTP {response.status} (blocked or down). Try again later.")
+            page.wait_for_selector(
+                '.desktop-only .qr-container[role="button"]:visible, img#qrImage:visible, '
+                "#bb-blackout-modal-body:visible, #anti-bot-error-modal-body:visible", timeout=30_000)
+            return
+        except PlaywrightTimeoutError:
+            if pause is None:
+                fail(page, config.OUTPUT_DIR, "login-page", "The HDFC login page didn't show the QR option")
+        except PlaywrightError as exc:
+            if pause is None:
+                raise FetchError(f"Can't reach HDFC NetBanking ({first_line(exc, 80)}).")
+        time.sleep(pause)
+
+
+def _open_qr(page: Page):
+    """Clicks the desktop QR tile (if the QR isn't already showing) and
+    returns the QR image locator."""
+    qr_img = page.locator("img#qrImage:visible").first
+    if not qr_img.count():
+        tile = page.locator('.desktop-only .qr-container[role="button"]:visible')
+        if tile.count() == 0:
+            fail(page, config.OUTPUT_DIR, "qr-tile", "HDFC's login page has no QR login option right now")
+        tile.first.click(timeout=10_000)
+        try:
+            qr_img.wait_for(state="visible", timeout=15_000)
+        except PlaywrightTimeoutError:
+            popups.check_login_blockers(page)
+            fail(page, config.OUTPUT_DIR, "qr-image", "The QR code didn't appear after choosing QR login")
+    return qr_img
+
+
+def _publish_qr(src: str) -> Path:
+    """Saves the QR for the widget as output/qr.png (a login credential,
+    removed once login ends). The code is decoded with zbarimg and redrawn by
+    _render_qr in the widget's theme colours (QR_FG / QR_BG env); if that
+    fails, HDFC's own QR image is saved as-is (still scannable). Written via
+    a temp file so the widget never loads a half-written image."""
+    config.ensure_output_dir()
     if not src.startswith("data:image/png;base64,"):
-        print("The QR image isn't an embedded PNG — can't read it.")
-        return None
+        raise FetchError("HDFC's QR image isn't in the expected format.")
+    png = base64.b64decode(src.split(",", 1)[1])
     raw_path = config.OUTPUT_DIR / "qr_raw.png"
-    raw_path.write_bytes(base64.b64decode(src.split(",", 1)[1]))
-
-    payload = _decode_qr(raw_path)
-    raw_path.unlink(missing_ok=True)
-    if not payload:
-        print("Couldn't read the QR code from the image.")
-        return None
-
+    tmp_path = config.OUTPUT_DIR / ".qr.png.tmp"
     qr_path = config.OUTPUT_DIR / "qr.png"
-    _render_qr(payload, qr_path)
-    print(f"Saved the QR image to {qr_path}")
+    try:
+        raw_path.write_bytes(png)
+        payload = _decode_qr(raw_path)
+        if payload:
+            _render_qr(payload, tmp_path)
+        else:
+            tmp_path.write_bytes(png)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Couldn't redraw the QR ({type(exc).__name__}); showing HDFC's own image.")
+        tmp_path.write_bytes(png)
+    finally:
+        raw_path.unlink(missing_ok=True)
+    os.replace(tmp_path, qr_path)
     return qr_path
 
 
@@ -208,36 +225,60 @@ def _draw_hdfc_icon(d, cx, cy, s):
     d.rectangle((cx - b // 2, cy - b // 2, cx + b // 2, cy + b // 2), fill=_QR_BLUE)
 
 
-def _interactive_qr_login(page: Page) -> None:
-    print()
-    print("=" * 60)
-    print("Scan the QR code in the browser window with your HDFC mobile app.")
-    print("Waiting automatically for your dashboard to load...")
-    print("=" * 60)
+def _interactive_qr_login(page: Page, qr_img) -> None:
+    """Shows the QR in the widget and waits for the phone to approve it.
+    HDFC rotates the QR on a timer: each new image is re-published, and when
+    the "Refresh QR Code" button appears it is clicked (a few times at most).
+    Error and blocking messages stop the wait at once instead of after the
+    timeout. After the scan, post-login nags are closed until the dashboard
+    shows."""
+    print("Scan the QR code with your HDFC mobile app. Waiting for the dashboard...")
+    deadline = time.monotonic() + QR_LOGIN_TIMEOUT_MS / 1000
+    last_src = None
+    refreshes = 0
+    while "/retail-app/" not in page.url:
+        if time.monotonic() > deadline:
+            raise FetchError(f"The QR wasn't scanned within {QR_LOGIN_TIMEOUT_MS // 60000} minutes. Fetch again.")
+        popups.check_login_blockers(page)
+        error = page.locator("#generalErrorMessage:visible")
+        if error.count():
+            header = page.locator("#generalErrorHeader").first.inner_text() if page.locator("#generalErrorHeader").count() else ""
+            raise FetchError(f"HDFC login error: {' '.join((header + ' ' + error.first.inner_text()).split())[:120]}")
+        if page.locator("#qrRefresh:visible").count():
+            if refreshes >= MAX_QR_REFRESHES:
+                raise FetchError("The QR expired without being scanned. Fetch again.")
+            browser_mod.click_via_js(page, "#qrRefresh")
+            refreshes += 1
+        try:
+            src = qr_img.get_attribute("src", timeout=1000) if qr_img.count() else None
+        except PlaywrightError:
+            src = None
+        if src and src != last_src:
+            last_src = src
+            status.write("qr-ready", "Scan this QR with your HDFC app.", qr=str(_publish_qr(src)))
+        page.wait_for_timeout(1000)
 
-    try:
-        # HDFC leaves its /auth/realms/ page for /retail-app/ the moment the
-        # phone approves the scan. Report that straight away so the QR popup
-        # drops at once, rather than waiting for the whole dashboard to load.
-        page.wait_for_url(lambda url: "/retail-app/" in url, timeout=QR_LOGIN_TIMEOUT_MS)
-        status.write("logged-in", "Logged in — reading your accounts…")
-        page.wait_for_selector(_DASHBOARD_READY_SELECTOR, timeout=QR_LOGIN_TIMEOUT_MS)
-    except PlaywrightTimeoutError as exc:
-        raise RuntimeError(
-            f"Timed out after {QR_LOGIN_TIMEOUT_MS / 1000:.0f}s waiting for "
-            f"the post-login dashboard ({_DASHBOARD_READY_SELECTOR!r} never "
-            f"appeared). Current URL: {page.url!r}. Either the QR code "
-            "wasn't scanned in time, or HDFC changed its post-login markup."
-        ) from exc
-
+    (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
+    status.write("logged-in", "Logged in — reading your accounts…")
+    deadline = time.monotonic() + POST_LOGIN_TIMEOUT_S
+    while not page.locator(_DASHBOARD_READY_SELECTOR).count():
+        if time.monotonic() > deadline:
+            raise RuntimeError(
+                f"Timed out after {POST_LOGIN_TIMEOUT_S}s waiting for the post-login dashboard "
+                f"({_DASHBOARD_READY_SELECTOR!r} never appeared). Current URL: {page.url!r}.")
+        popups.dismiss(page)  # password-expiry reminders, offers, KYC nags
+        if browser_mod.looks_logged_out(page) and "/retail-app/" not in page.url:
+            raise FetchError("HDFC returned to the login page right after the scan. Fetch again.")
+        page.wait_for_timeout(1000)
     print("Dashboard detected — logged in.")
 
 
 def main() -> None:
     with sync_playwright() as playwright:
-        context, page = ensure_logged_in(playwright)
+        browser, context, page = ensure_logged_in(playwright)
         print(f"Logged in. Current URL: {page.url}")
         context.close()
+        browser.close()
 
 
 if __name__ == "__main__":

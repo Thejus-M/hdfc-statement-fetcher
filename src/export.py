@@ -4,9 +4,11 @@ omarchy-transactions' Model.js uses.
 from __future__ import annotations
 
 import csv
+import io
 import json
 
 from . import config
+from .guard import atomic_write_text, backup, read_json_list
 
 FIELDNAMES = [
     "id",
@@ -26,17 +28,19 @@ FIELDNAMES = [
 def write_csv(rows: list[dict], filename: str) -> None:
     config.ensure_output_dir()
     path = config.OUTPUT_DIR / filename
-    with path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
-        writer.writeheader()
-        writer.writerows(rows)
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=FIELDNAMES, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    atomic_write_text(path, buffer.getvalue())
     print(f"Wrote {len(rows)} rows to {path}")
 
 
 def write_combined_json(rows: list[dict], filename: str = "hdfc_transactions.json") -> None:
     config.ensure_output_dir()
     path = config.OUTPUT_DIR / filename
-    path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    backup(path)
+    atomic_write_text(path, json.dumps(rows, indent=2))
     print(f"Wrote {len(rows)} rows to {path}")
 
 
@@ -45,21 +49,24 @@ def write_json(data, filename: str) -> None:
     e.g. the credit-card billing-cycle snapshot) to output/`filename`."""
     config.ensure_output_dir()
     path = config.OUTPUT_DIR / filename
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, indent=2))
     print(f"Wrote {path}")
 
 
 def load_existing(filename: str = "hdfc_transactions.json") -> list[dict]:
-    """Reads a previous run's combined JSON output, if any. Returns []
-    on a first run (no file yet) or if the file is unreadable/corrupt —
-    treated the same as "nothing fetched before", never a hard failure."""
+    """Reads a previous run's combined JSON output; [] on a first run. A
+    corrupt file is moved aside and stops the run: treating it as empty
+    would overwrite the saved history with only this run's rows."""
+    return read_json_list(config.OUTPUT_DIR / filename)
+
+
+def load_json(filename: str, default):
+    """A previous snapshot file (balances, card overview), or `default`."""
     path = config.OUTPUT_DIR / filename
-    if not path.exists():
-        return []
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return []
+    except (OSError, json.JSONDecodeError):
+        return default
 
 
 def merge_rows(existing: list[dict], new: list[dict]) -> list[dict]:
