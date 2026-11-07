@@ -6,9 +6,11 @@ from __future__ import annotations
 import base64
 import io
 import os
+import random
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -84,19 +86,34 @@ def _open_login_page(page: Page) -> None:
 
 def _open_qr(page: Page):
     """Clicks the desktop QR tile (if the QR isn't already showing) and
-    returns the QR image locator."""
+    returns the QR image locator. The tile's click handler can be slow to
+    attach, so a click that shows nothing is retried: a click after the page
+    settles, then a reload of the login page and a click again (a reload is
+    fine here: nothing is logged in yet). A person-paced pause sits between
+    tries so the bank doesn't see a burst of requests."""
     qr_img = page.locator("img#qrImage:visible").first
-    if not qr_img.count():
+    if qr_img.count():
+        return qr_img
+    for attempt in range(3):
+        if attempt:
+            time.sleep(random.uniform(4, 9))
+            _open_login_page(page)
+            popups.close_cookie_banner(page)
+        with suppress(PlaywrightError):
+            page.wait_for_load_state("networkidle", timeout=10_000)
         tile = page.locator('.desktop-only .qr-container[role="button"]:visible')
         if tile.count() == 0:
             fail(page, config.OUTPUT_DIR, "qr-tile", "HDFC's login page has no QR login option right now")
         tile.first.click(timeout=10_000)
         try:
             qr_img.wait_for(state="visible", timeout=15_000)
+            return qr_img
         except PlaywrightTimeoutError:
             popups.check_login_blockers(page)
-            fail(page, config.OUTPUT_DIR, "qr-image", "The QR code didn't appear after choosing QR login")
-    return qr_img
+            print(f"The QR didn't appear (try {attempt + 1} of 3).", flush=True)
+    fail(page, config.OUTPUT_DIR, "qr-image",
+         "HDFC's page doesn't show the QR after 3 tries. HDFC may be limiting QR logins for a while: "
+         "wait 15 to 30 minutes, check that the QR shows on now.hdfc.bank.in in a normal browser, then fetch again")
 
 
 def _publish_qr(src: str) -> Path:
