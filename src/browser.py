@@ -9,6 +9,8 @@ handles a password. It only manages the browser/session lifecycle.
 """
 from __future__ import annotations
 
+import os
+
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
 from .guard import install_page_guards, launch_with_install
@@ -23,13 +25,16 @@ _DESKTOP_USER_AGENT = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 
+# HDFC_HEADED=1 shows the browser window, to watch a run or debug a page.
+HEADED = os.environ.get("HDFC_HEADED") == "1"
+
 
 def open_context(playwright: Playwright) -> tuple[Browser, BrowserContext, Page]:
     """Launches a headless Chromium (no window) with a fresh context. Returns
     (browser, context, page); the caller closes both."""
     # channel="chromium" is Chromium's full headless mode.
     browser = launch_with_install(lambda: playwright.chromium.launch(
-        headless=True,
+        headless=not HEADED,
         channel="chromium",
         args=["--disable-blink-features=AutomationControlled"],
     ), status.write)
