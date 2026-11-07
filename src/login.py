@@ -7,6 +7,7 @@ import base64
 import io
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -124,7 +125,24 @@ def _publish_qr(src: str) -> Path:
     finally:
         raw_path.unlink(missing_ok=True)
     os.replace(tmp_path, qr_path)
+    if payload and (sys.stdout.isatty() or os.environ.get("HDFC_TERMINAL_QR") == "1"):
+        _print_terminal_qr(payload)
     return qr_path
+
+
+def _print_terminal_qr(payload: str) -> None:
+    """Draws the QR in the terminal (two rows of modules per text line, with
+    explicit black and white colours so it scans on a dark or a light theme).
+    Printed again every time HDFC rotates the code. Never raises: the widget's
+    qr.png is the main path."""
+    try:
+        art = subprocess.run(["qrencode", "-t", "ANSIUTF8", "-l", "L", "-m", "2", payload],
+                             capture_output=True, text=True, check=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        print("Couldn't draw the QR here (is `qrencode` installed?). It is saved in output/qr.png.", flush=True)
+        return
+    print("\nScan this QR with your HDFC mobile app (a new one is drawn when HDFC refreshes it):\n", flush=True)
+    print(art, flush=True)
 
 
 def _decode_qr(image_path: Path) -> str:
