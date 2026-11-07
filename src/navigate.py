@@ -74,6 +74,8 @@ Notes:
 """
 from __future__ import annotations
 
+import time
+
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config
@@ -179,6 +181,18 @@ def list_creditcard_tiles(page: Page) -> list[dict]:
     docstring's "Known gap" note.
     """
     tiles = page.locator(CARD_TILE_CONTAINER)
+    # The tiles appear before their card numbers are filled in (the numbers
+    # arrive with a second request), so wait until every tile shows at least
+    # four digits, for up to 25 seconds, before reading.
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        count = tiles.count()
+        if count and all(
+                len("".join(ch for ch in (tiles.nth(i).locator(CARD_NUMBER_SELECTOR).first.inner_text()
+                                         if tiles.nth(i).locator(CARD_NUMBER_SELECTOR).count() else "")
+                            if ch.isdigit())) >= 4 for i in range(count)):
+            break
+        page.wait_for_timeout(500)
     result = []
     for i in range(tiles.count()):
         tile = tiles.nth(i)

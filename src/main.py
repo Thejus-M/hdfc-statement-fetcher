@@ -104,7 +104,10 @@ def run() -> str:
             if not tiles:
                 raise FetchError("No credit cards were found on HDFC's card list page.")
             if any(not t["last4"] for t in tiles):
-                raise FetchError("Couldn't read a credit card's number on HDFC's card list page.")
+                from .guard import dump
+                where = dump(page, config.OUTPUT_DIR, "card-number")
+                raise FetchError("Couldn't read a credit card's number on HDFC's card list page "
+                                 f"(page saved to output/{where}).")
             print(f"Found {len(tiles)} credit card(s): " + ", ".join(
                 f"{t['name'] or 'unnamed'} (last4 {t['last4']})" for t in tiles
             ))
