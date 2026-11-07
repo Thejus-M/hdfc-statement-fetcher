@@ -34,10 +34,27 @@ from .login import ensure_logged_in
 from .parse_rows import normalize_row
 
 CUTOFF_DAYS = 90
+# HDFC_FULL_HISTORY=1 (the hdfc-fetch-all command): read every row HDFC still
+# shows, back to the oldest. No date cutoff, no stopping at a saved row, and
+# the page/scroll caps are lifted. Rows already saved are not duplicated: the
+# save step keys each row by its id.
+FULL_HISTORY = os.environ.get("HDFC_FULL_HISTORY") == "1"
+
+
+def _saved_ids(account_type: str, last4: str) -> set[str]:
+    return set() if FULL_HISTORY else _saved_raw_ids(account_type, last4)
+
+
+def _stop_before(account_type: str, last4: str) -> str | None:
+    return None if FULL_HISTORY else _overlap_start(account_type, last4)
 
 
 def run() -> str:
-    cutoff_date = (date.today() - timedelta(days=CUTOFF_DAYS)).isoformat()
+    cutoff_date = None if FULL_HISTORY else (date.today() - timedelta(days=CUTOFF_DAYS)).isoformat()
+    if FULL_HISTORY:
+        from . import fetch_creditcard as _cc, fetch_savings as _sv
+        _sv.MAX_PAGES = _cc.MAX_SCROLLS = 2000
+        print("FULL HISTORY: reading every row HDFC still shows.", flush=True)
 
     # Settled rows already saved (unsettled ones are a snapshot, replaced
     # every run, so they never stop the walk back through history).
@@ -61,7 +78,7 @@ def run() -> str:
             navigate.goto_savings(page)
             popups.ensure_logged_in_still(page, "opening savings")
 
-            print(f"Reading savings/current statement (back to {cutoff_date} or already-seen)...")
+            print(f"Reading savings/current statement (back to {cutoff_date or "the oldest row"} or already-seen)...")
             savings_last4 = fetch_savings_last4(page)
             if not savings_last4:
                 raise FetchError("Couldn't read the HDFC savings account number.")
@@ -72,9 +89,9 @@ def run() -> str:
             savings_raw = fetch_savings_rows(
                 page,
                 last4=savings_last4,
-                existing_ids=_saved_raw_ids("checking", savings_last4),
+                existing_ids=_saved_ids("checking", savings_last4),
                 cutoff_date=cutoff_date,
-                known_stop_before=_overlap_start("checking", savings_last4),
+                known_stop_before=_stop_before("checking", savings_last4),
             )
             savings_new_rows = _rows(savings_raw, "checking", savings_last4)
             print(f"  -> {len(savings_new_rows)} new rows")
@@ -104,7 +121,7 @@ def run() -> str:
                 # were, and the run ends "done" with a warning.
                 try:
                     progress(f"opening ({i + 1} of {len(tiles)})")
-                    print(f"\nReading credit card statement for {label} (back to {cutoff_date} or already-seen)...")
+                    print(f"\nReading credit card statement for {label} (back to {cutoff_date or "the oldest row"} or already-seen)...")
                     popups.ensure_logged_in_still(page, f"{label}")
                     navigate.open_creditcard_tile(page, i)
 
@@ -130,9 +147,9 @@ def run() -> str:
                     cc_raw = fetch_creditcard_rows(
                         page,
                         last4=tile["last4"],
-                        existing_ids=_saved_raw_ids("credit", tile["last4"]),
+                        existing_ids=_saved_ids("credit", tile["last4"]),
                         cutoff_date=cutoff_date,
-                        known_stop_before=_overlap_start("credit", tile["last4"]),
+                        known_stop_before=_stop_before("credit", tile["last4"]),
                     )
                     card_rows = _rows(cc_raw, "credit", tile["last4"], card_name=tile["name"])
 

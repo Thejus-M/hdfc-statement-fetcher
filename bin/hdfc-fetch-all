@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fetch EVERY transaction HDFC still shows, savings account and both credit
+# cards, back to the oldest row. One QR scan.
+#   hdfc-fetch-all
+# Same as hdfc-fetch, with HDFC_FULL_HISTORY=1: no 90-day cutoff, no stopping
+# at a row already saved. Rows already saved are not duplicated.
+# It takes longer than a normal fetch: it pages through the whole history.
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+PROJECT="$(dirname "$HERE")"
+
+if [[ ! -x "$PROJECT/.venv/bin/python" ]]; then
+  echo "No venv in $PROJECT: run: uv venv .venv && uv pip install -r requirements.txt --python .venv/bin/python" >&2
+  exit 1
+fi
+
+cd "$PROJECT"
+mkdir -p output
+export HDFC_FULL_HISTORY=1
+exec .venv/bin/python -m src.main "$@"
