@@ -27,7 +27,7 @@ from playwright.sync_api import (
 from . import browser as browser_mod
 from . import config
 from . import popups, status
-from .guard import FetchError, fail, first_line
+from .guard import FetchError, dump, fail, first_line, mask_digits
 
 # How long to wait for the post-QR-scan dashboard to load. Generous since a
 # human needs time to physically open their phone and scan the code.
@@ -260,6 +260,24 @@ def _draw_hdfc_icon(d, cx, cy, s):
     d.rectangle((cx - b // 2, cy - b // 2, cx + b // 2, cy + b // 2), fill=_QR_BLUE)
 
 
+AFTER_SCAN_LIMIT_S = 90          # how long HDFC may sit on its authenticate step after a scan
+
+
+def _report_after_scan(page: Page) -> None:
+    """Write what the page shows after a scan to the log and save the page, so a
+    stuck login can be read instead of guessed. Page text only, digits masked."""
+    try:
+        text = " ".join(page.locator("body").inner_text(timeout=3000).split())
+        buttons = page.evaluate("""() => [...document.querySelectorAll('button, a, input[type=submit]')]
+            .filter(e => e.offsetParent !== null).map(e => (e.innerText || e.value || '').trim())
+            .filter(t => t && t.length < 50)""")
+        print("HDFC after the scan shows: " + mask_digits(text[:300]), flush=True)
+        print("Buttons: " + " | ".join(dict.fromkeys(buttons))[:300], flush=True)
+        print(f"(page saved to output/{dump(page, config.OUTPUT_DIR, 'after-scan')})", flush=True)
+    except Exception as exc:
+        print(f"Couldn't read the page after the scan ({type(exc).__name__}).", flush=True)
+
+
 def _interactive_qr_login(page: Page, qr_img) -> None:
     """Shows the QR in the widget and waits for the phone to approve it.
     HDFC rotates the QR on a timer: each new image is re-published, and when
@@ -271,10 +289,31 @@ def _interactive_qr_login(page: Page, qr_img) -> None:
     deadline = time.monotonic() + QR_LOGIN_TIMEOUT_MS / 1000
     last_src = None
     refreshes = 0
+    after_scan_since = None       # when the page left the QR screen for HDFC's authenticate step
+    after_scan_dumped = False
     while "/retail-app/" not in page.url:
         if time.monotonic() > deadline:
             raise FetchError(f"The QR wasn't scanned within {QR_LOGIN_TIMEOUT_MS // 60000} minutes. Fetch again.")
         popups.check_login_blockers(page)
+        # After a scan HDFC moves to login-actions/authenticate. If it stays there it is
+        # asking for something (a popup, a device check, a message) that this loop never
+        # saw: it used to wait here in silence for four minutes with the QR still showing.
+        if "login-actions/authenticate" in page.url:
+            if after_scan_since is None:
+                after_scan_since = time.monotonic()
+                status.write("qr-scanned", "QR scanned. Waiting for HDFC to let you in…")
+                print("QR scanned: HDFC is checking the login.", flush=True)
+            with suppress(PlaywrightError):
+                popups.dismiss(page)
+            waited = time.monotonic() - after_scan_since
+            if waited > 15 and not after_scan_dumped:
+                after_scan_dumped = True
+                _report_after_scan(page)
+            if waited > AFTER_SCAN_LIMIT_S:
+                fail(page, config.OUTPUT_DIR, "after-scan",
+                     f"HDFC did not let you in {AFTER_SCAN_LIMIT_S} seconds after the QR was scanned")
+        else:
+            after_scan_since = None
         error = page.locator("#generalErrorMessage:visible")
         if error.count():
             header = page.locator("#generalErrorHeader").first.inner_text() if page.locator("#generalErrorHeader").count() else ""
