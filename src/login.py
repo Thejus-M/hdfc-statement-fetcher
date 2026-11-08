@@ -58,9 +58,22 @@ def ensure_logged_in(playwright: Playwright) -> tuple[Browser, BrowserContext, P
         _interactive_qr_login(page, qr_img)
     except BaseException:
         (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
+        _abandon_session(page)
         raise
     (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
     return browser, context, page
+
+
+def _abandon_session(page: Page) -> None:
+    """A run that stops after the QR was scanned leaves a live session on HDFC's side,
+    and HDFC then refuses the next login with "another session is active" until
+    that one times out. HDFC force-logs-out on a full page load (see main.py), so
+    one load of the login page ends it. Best effort: never raises, never waits long."""
+    with suppress(Exception):
+        if "login-actions" in page.url or "/retail-app/" in page.url:
+            page.goto(config.LOGIN_URL, wait_until="domcontentloaded", timeout=15_000)
+            page.wait_for_timeout(1500)
+            print("Ended the half-open HDFC session before closing.", flush=True)
 
 
 def _open_login_page(page: Page) -> None:
