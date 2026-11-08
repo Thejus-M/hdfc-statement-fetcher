@@ -95,6 +95,9 @@ def run() -> str:
             )
             savings_new_rows = _rows(savings_raw, "checking", savings_last4)
             print(f"  -> {len(savings_new_rows)} new rows")
+            if FULL_HISTORY:
+                from . import probe
+                probe.probe(page, "Savings statement", savings_raw)
 
             status.write("reading-cards", "Reading credit cards…")
             popups.ensure_logged_in_still(page, "savings")
@@ -155,6 +158,9 @@ def run() -> str:
                         known_stop_before=_stop_before("credit", tile["last4"]),
                     )
                     card_rows = _rows(cc_raw, "credit", tile["last4"], card_name=tile["name"])
+                    if FULL_HISTORY:
+                        from . import probe
+                        probe.probe(page, f"Card {tile['last4']} statement", cc_raw)
 
                     progress("unsettled transactions")
                     card_unsettled = None  # None = this card has no Unsettled tab: leave saved ones
