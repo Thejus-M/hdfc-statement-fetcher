@@ -162,6 +162,11 @@ def run() -> str:
                         cutoff_date=cutoff_date,
                         known_stop_before=_stop_before("credit", tile["last4"]),
                     )
+                    # the card's table as the page drew it: a layout change (the debit/credit mark went on
+                    # 2026-11-30) is there to see at once
+                    with suppress(Exception):
+                        config.ensure_output_dir()
+                        (config.OUTPUT_DIR / f"debug_card_rows_{tile['last4']}.html").write_text(page.content(), encoding="utf-8")
                     card_rows = _rows(cc_raw, "credit", tile["last4"], card_name=tile["name"])
                     if FULL_HISTORY:
                         from . import probe
@@ -211,6 +216,8 @@ def run() -> str:
     conn = store.conn()
     savings_id = store.ingest.ensure_account(conn, "HDFC", "checking", savings_last4)
     added = store.ingest.upsert_rows(conn, savings_id, savings_new_rows)
+    if MARKS_MISSING:
+        warnings.append("; ".join(MARKS_MISSING) + " (sign guessed; the page is in output/debug_card_rows_*.html)")
     if savings_balance is None:
         # Not read off the page: work it out from the saved rows (the newest balance the bank printed,
         # plus every newer row). Only when even that fails is the previous balance kept.
@@ -221,10 +228,16 @@ def run() -> str:
     for last4, (settled, unsettled, overview) in card_reads.items():
         card_id = store.ingest.ensure_account(conn, "HDFC", "credit", last4)
         added += store.ingest.upsert_rows(conn, card_id, settled)
+        # one row per transaction the website shows: a copy saved under another id goes, links kept
+        store.ingest.merge_same_rows(conn, card_id)
         if unsettled is not None:
             store.ingest.replace_unsettled(conn, card_id, unsettled)
         if overview is not None:
             store.ingest.set_card_cycle(conn, card_id, overview)
+        # the saved rows must add up to what the website shows: a gap is a copy or a missing row
+        gap = store.ingest.card_rows_gap(conn, card_id)
+        if gap is not None and abs(gap) >= 1:
+            warnings.append(f"card ••{last4}: the saved purchases differ from HDFC's unbilled amount by ₹{gap:,.2f}")
 
     if sys.stdout.isatty():  # the widget log gets counts only
         export.print_table(savings_new_rows, "HDFC Savings/Current (new)")
@@ -259,6 +272,19 @@ def _overlap_start(account_type: str, last4: str) -> str | None:
     return (date.fromisoformat(newest) - timedelta(days=OVERLAP_DAYS)).isoformat() if newest else None
 
 
+def _known_marks(last4: str) -> dict[tuple, str]:
+    """The debit/credit mark each card row was saved with, by (date text, description, amount text)."""
+    try:
+        return {(r[0], r[1], r[2]): r[3] for r in store.conn().execute(
+            "SELECT date_text, description, amount_text, dr_cr_text FROM hdfc_card_transactions "
+            "WHERE account_id = ? AND dr_cr_text != ''", (store.ingest.account_id("HDFC", "credit", last4),))}
+    except Exception:
+        return {}
+
+
+MARKS_MISSING: list[str] = []   # cards whose rows came without a debit/credit mark (the run's warning)
+
+
 def _rows(raws: list[dict], account_type: str, last4: str, card_name: str = "", status: str = "settled") -> list[dict]:
     """Scraped rows (newest first) -> database rows with HDFC's own fields.
     Two identical rows in one statement (same day, text and amount) are
@@ -266,7 +292,16 @@ def _rows(raws: list[dict], account_type: str, last4: str, card_name: str = "", 
     plain id, so ids saved before this stay the same."""
     seen: dict[str, int] = {}
     out = []
+    known = _known_marks(last4) if account_type == "credit" else {}
+    unmarked = 0
     for k, r in enumerate(raws):
+        if account_type == "credit" and not (r.get("dr_cr_text") or "").strip():
+            # the page showed no debit/credit mark: the same row saved before knows its sign
+            mark = known.get((r.get("date_text"), r.get("description_text"), r.get("amount_text")))
+            if mark:
+                r = {**r, "dr_cr_text": mark}
+            else:
+                unmarked += 1
         row = normalize_row(**{f: r[f] for f in ("date_text", "description_text", "amount_text", "dr_cr_text",
                                                  "closing_balance_text") if f in r},
                             account_type=account_type, last4=last4)
@@ -282,6 +317,8 @@ def _rows(raws: list[dict], account_type: str, last4: str, card_name: str = "", 
         else:
             raw.update(ref_no=r.get("ref_no"), closing_balance_text=r.get("closing_balance_text"))
         out.append({**row, "status": status, "seq": len(raws) - k, "raw": raw})
+    if unmarked:
+        MARKS_MISSING.append(f"{unmarked} {status} row(s) on card ••{last4} without a debit/credit mark")
     return out
 
 

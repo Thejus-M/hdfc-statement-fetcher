@@ -139,7 +139,13 @@ def normalize_row(
     if account_type == "credit" and _CARD_PAYMENT_RE.search(description_text or ""):
         amount = abs(amount)
     merchant = " ".join(description_text.split())  # collapse odd whitespace
-    row_id = make_row_id(date_text, description_text, amount_text, dr_cr_text, last4)
+    # A card row's id must not depend on how the page draws its debit/credit mark: HDFC dropped the icon
+    # on 2026-11-30, every row read without it got a new id and was saved a second time (37 copies).
+    # With no mark, the id uses the text the old ids were made with, from the sign decided above.
+    id_mark = dr_cr_text
+    if account_type == "credit" and not (dr_cr_text or "").strip():
+        id_mark = "debit icon" if amount < 0 else "credit icon"
+    row_id = make_row_id(date_text, description_text, amount_text, id_mark, last4)
 
     return {
         "id": f"hdfc-{row_id}",

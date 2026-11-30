@@ -104,3 +104,17 @@ def test_a_payment_to_the_card_is_money_in_whatever_its_icon_says():
     r = normalize_row(date_text="30 Nov 2026", description_text="Credit Card Payment", amount_text="₹8,250.00",
                       dr_cr_text="Debit", account_type="checking", last4="1101")
     assert r["amount"] == -8250.0
+
+
+def test_a_card_row_without_its_mark_keeps_its_old_id():
+    # 2026-11-30: HDFC stopped drawing the debit icon; the row must keep the id it was saved with
+    from src.parse_rows import normalize_row
+    kw = dict(date_text="24 Nov 2026", description_text="Upi-demo Grill House", amount_text="₹290.00",
+              account_type="credit", last4="2202")
+    old = normalize_row(dr_cr_text="debit icon", **kw)
+    new = normalize_row(dr_cr_text="", **kw)
+    assert new["id"] == old["id"] and new["amount"] == old["amount"] == -290.0
+    # a credit read with its mark keeps its own id; savings rows are not touched
+    assert normalize_row(dr_cr_text="credit icon", **kw)["id"] != old["id"]
+    s = dict(kw, account_type="checking", last4="1101")
+    assert normalize_row(dr_cr_text="", **s)["id"] != normalize_row(dr_cr_text="Debit", **s)["id"]

@@ -416,12 +416,11 @@ def fetch_creditcard_unsettled_rows(page: Page) -> list[dict]:
     out = []
     for i in range(rows.count()):
         cells = rows.nth(i).locator("td")
-        icon = cells.nth(3).locator("img")
         out.append({
             "date_text": cells.nth(0).inner_text().strip(),
             "description_text": cells.nth(1).inner_text().strip().splitlines()[0].strip(),
             "amount_text": cells.nth(2).inner_text().strip(),
-            "dr_cr_text": (icon.first.get_attribute("alt") or "") if icon.count() > 0 else "",
+            "dr_cr_text": _row_mark(rows.nth(i), cells, icon_cell=3, amount_cell=2),
         })
     return out
 
@@ -456,14 +455,50 @@ def dump_past_statements(page: Page, debug_suffix: str = "") -> None:
     print(f"  Dumped Past Statements tab to {debug_path} (for bill generation/due date fields).")
 
 
+# Where a row says debit or credit: the icon's alt ("debit icon"), else any class, aria-label, title or
+# image name in the mark cell or the amount cell with "debit"/"credit" in it, else "Cr"/"Dr" or a sign
+# in the amount text. "" when the page shows none of these (main.py then uses the saved row's sign).
+_MARK_JS = """(cells) => {
+  const words = [];
+  for (const c of cells) {
+    for (const el of [c, ...c.querySelectorAll('*')]) {
+      for (const a of ['alt', 'class', 'aria-label', 'title', 'src', 'data-type']) {
+        const v = el.getAttribute && el.getAttribute(a);
+        if (v) words.push(v);
+      }
+    }
+  }
+  return words.join(' ');
+}"""
+
+
+def _row_mark(row, cells, icon_cell: int = 4, amount_cell: int = 3) -> str:
+    icon = cells.nth(icon_cell).locator("img")
+    if icon.count() > 0 and (icon.first.get_attribute("alt") or "").strip():
+        return icon.first.get_attribute("alt") or ""
+    try:
+        attrs = row.locator("td").evaluate_all(_MARK_JS)
+    except Exception:
+        attrs = ""
+    has_debit = bool(re.search(r"debit", attrs, re.I))
+    has_credit = bool(re.search(r"credit(?!-card)", attrs, re.I))
+    if has_debit != has_credit:
+        return "debit icon" if has_debit else "credit icon"
+    amount_text = cells.nth(amount_cell).inner_text()
+    if re.search(r"\bCr\b|^\s*\+", amount_text):
+        return "credit icon"
+    if re.search(r"\bDr\b|^\s*-", amount_text):
+        return "debit icon"
+    return ""
+
+
 def _extract_row(row) -> dict:
     cells = row.locator("td")
     date_text = cells.nth(1).inner_text().strip()
     description_text = cells.nth(2).inner_text().strip().splitlines()[0].strip()
     amount_text = cells.nth(3).inner_text().strip()
 
-    icon = cells.nth(4).locator("img")
-    dr_cr_text = (icon.first.get_attribute("alt") or "") if icon.count() > 0 else ""
+    dr_cr_text = _row_mark(row, cells)
 
     return {
         "date_text": date_text,
