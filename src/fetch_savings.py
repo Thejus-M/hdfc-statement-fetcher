@@ -70,7 +70,7 @@ from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 from . import config
 from .guard import FetchError
 from .browser import click_via_js
-from .parse_rows import make_row_id, parse_date
+from .parse_rows import make_row_id, parse_balance, parse_date
 
 ROW_SELECTOR = "bb-transactions-wrapper .accordion-item"
 ACCOUNT_NUMBER_SELECTOR = "bb-common-mask-account-number span[role='heading']"
@@ -81,30 +81,44 @@ _ACCOUNT_ID_RE = re.compile(r"selectedAccount=([0-9a-fA-F-]+)")
 
 
 _BALANCE_LABEL = "Closing balance"
-_BALANCE_RE = re.compile(r"[\d,]+\.?\d*")
+
+
+def balance_from_rows(rows: list[dict]) -> float | None:
+    """The account's current balance from the rows on screen, newest first
+    (each as `_extract_row()` returns it). The newest row's "Closing
+    balance" when it has one. A row HDFC has only just posted can show no
+    closing balance yet (seen 2026-11-30: a ₹6,145.25 transfer that emptied
+    the account, with the balance still read as ₹6,145.25): then the
+    balance is the first older row's closing balance plus the newer rows'
+    own amounts. None when no row has a balance, or a newer row's amount or
+    direction can't be read (a guess would be worse than the saved one)."""
+    newer = 0.0
+    for row in rows:
+        closing = parse_balance(row.get("closing_balance_text", ""))
+        if closing is not None:
+            return round(closing + newer, 2)
+        amount = parse_balance(row.get("amount_text", ""))
+        direction = row.get("dr_cr_text", "")
+        if amount is None or direction not in ("Credit", "Debit"):
+            return None
+        newer += abs(amount) if direction == "Credit" else -abs(amount)
+    return None
 
 
 def fetch_savings_balance(page: Page) -> float | None:
-    """Reads the current account balance off the most recent transaction
-    row's "Closing balance" figure (see this module's docstring for the
-    real markup — it's the second amount inside the same
-    transaction-amount-N div the transaction amount itself comes from).
-    Returns None if there are no rows, or the label isn't present (e.g.
-    HDFC changes the markup, or an account with zero transaction history
-    — unconfirmed whether it ever omits this label on a real account).
-    Only reads whatever page is already showing — no pagination walk, the
-    first (newest) row's balance is always the current one."""
+    """Reads the current account balance off the transaction rows on the
+    page already showing (no pagination walk): the newest row's "Closing
+    balance", or worked back from the first row that has one (see
+    `balance_from_rows()`). Returns None if there are no rows or no row
+    shows a closing balance (e.g. HDFC changes the markup)."""
     items = page.locator(ROW_SELECTOR)
-    if items.count() == 0:
-        return None
-    amount_container_text = items.first.locator('div[id^="transaction-amount-"]').first.inner_text()
-    if _BALANCE_LABEL not in amount_container_text:
-        return None
-    balance_text = amount_container_text.split(_BALANCE_LABEL, 1)[1]
-    match = _BALANCE_RE.search(balance_text)
-    if not match:
-        return None
-    return float(match.group().replace(",", ""))
+    rows = []
+    for i in range(items.count()):
+        row = _extract_row(items.nth(i))
+        rows.append(row)
+        if row["closing_balance_text"]:
+            break
+    return balance_from_rows(rows)
 
 
 def fetch_savings_last4(page: Page) -> str:
