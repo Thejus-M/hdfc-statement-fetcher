@@ -90,3 +90,17 @@ def test_normalize_row_credit_card_credit():
     )
     assert row["amount"] == 500.00
     assert row["accountType"] == "credit"
+
+
+def test_a_payment_to_the_card_is_money_in_whatever_its_icon_says():
+    from src.parse_rows import normalize_row
+    r = normalize_row(date_text="30 Nov 2026", description_text="Credit Card Payment", amount_text="₹8,250.00",
+                      dr_cr_text="debit icon", account_type="credit", last4="2202")
+    assert r["amount"] == 8250.0
+    # a purchase keeps its debit sign; a savings row is not touched
+    r = normalize_row(date_text="30 Nov 2026", description_text="Demo Fuels", amount_text="₹412.35",
+                      dr_cr_text="debit icon", account_type="credit", last4="3303")
+    assert r["amount"] == -412.35
+    r = normalize_row(date_text="30 Nov 2026", description_text="Credit Card Payment", amount_text="₹8,250.00",
+                      dr_cr_text="Debit", account_type="checking", last4="1101")
+    assert r["amount"] == -8250.0

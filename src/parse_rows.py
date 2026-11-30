@@ -57,6 +57,10 @@ _AMOUNT_RE = re.compile(r"[-+]?[\d,]+\.?\d*")
 _CHANNEL_PREFIX_RE = re.compile(r"^(NEFT|IMPS|RTGS|ECS|ACH|NACH)\s+(CR|DR)\b", re.IGNORECASE)
 
 
+# Card-payment wording on a card's own row (the bank's name for money paid into the card).
+_CARD_PAYMENT_RE = re.compile(r"credit card payment|\bcc payment\b|payment received|\bbbps\b|\bbppy\b", re.IGNORECASE)
+
+
 def parse_amount(amount_text: str, dr_cr_text: str = "", description_text: str = "") -> float:
     """'₹1,234.56' + 'Dr' -> -1234.56 ; '1,234.56' + 'Cr' -> 1234.56.
 
@@ -129,6 +133,11 @@ def normalize_row(
     credit-card row has none and leaves `balance` None."""
     date_iso = parse_date(date_text)
     amount = parse_amount(amount_text, dr_cr_text, description_text)
+    # A payment to the card is money in, whatever the row's icon says: HDFC's Unsettled tab gave two
+    # "Credit Card Payment" rows (₹10,930 and ₹10,458, 2026-11-30) a debit sign, so each payment counted
+    # as spending twice (the bank debit and the card "debit") and never paired as a transfer.
+    if account_type == "credit" and _CARD_PAYMENT_RE.search(description_text or ""):
+        amount = abs(amount)
     merchant = " ".join(description_text.split())  # collapse odd whitespace
     row_id = make_row_id(date_text, description_text, amount_text, dr_cr_text, last4)
 
