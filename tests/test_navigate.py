@@ -143,7 +143,7 @@ def test_goto_creditcard_multiple_cards_opens_each_tile_in_turn(monkeypatch):
         <html><body>
           <fake-card-tile>
             <h3>HDFC RUPAY</h3>
-            <div class="view-summary-link-section"><a href="/view-cc-summary-rupay">View Summary</a></div>
+            <div class="view-summary-link-section"><button type="button" onclick="location.href='/view-cc-summary-rupay'">View Summary</button></div>
             <p class="bb-custom-payment-card__number">6000 00** **** 2202</p>
           </fake-card-tile>
           <fake-card-tile>

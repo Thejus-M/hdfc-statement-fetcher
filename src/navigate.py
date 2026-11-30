@@ -27,14 +27,15 @@ output/debug_myaccounts.html, output/debug_cardsummary.html):
 
   That lands on a card LIST page (title "Credit Cards"), one
   <bb-credit-card-list-section> per card, not any single card's detail
-  view — one more click is needed, on a card tile's "View Summary" link
-  (also not a real href, just javascript:void(0); Angular navigates via
-  a bound click handler):
+  view — one more click is needed, on a card tile's "View Summary"
+  control (no real href; Angular navigates via a bound click handler).
+  Since 2026-11-30 it is a <button>; before that it was an
+  <a href="javascript:void(0);">:
 
     <bb-credit-card-list-section>
       <h3 aria-label="RUPAY GOLD UPI Ending with 2202">RUPAY GOLD UPI</h3>
       <div class="... view-summary-link-section ...">
-        <a href="javascript:void(0);" aria-label="... View Summary"> View Summary </a>
+        <button bbbutton="" type="button" color="link-text" aria-label="... View Summary"> View Summary </button>
       </div>
       ...
       <p class="bb-custom-payment-card__number mb-0">6000 00** **** 2202</p>
@@ -97,7 +98,9 @@ PAST_STATEMENTS_TAB_LINK = 'a[href="/retail-app/manage-cards/view-cc-summary/pas
 # docstring's "Known gap" note; confirmed for one card, extrapolated for
 # more than one.
 CARD_TILE_CONTAINER = "bb-credit-card-list-section"
-VIEW_SUMMARY_LINK = ".view-summary-link-section a"  # relative to a tile container
+# Relative to a tile container. HDFC switched this control from <a> to
+# <button> (seen 2026-11-30); both are matched in case the old markup returns.
+VIEW_SUMMARY_LINK = ".view-summary-link-section a, .view-summary-link-section button"
 CARD_NAME_HEADING = "h3"  # relative to a tile container
 CARD_NUMBER_SELECTOR = ".bb-custom-payment-card__number"  # relative to a tile container
 
