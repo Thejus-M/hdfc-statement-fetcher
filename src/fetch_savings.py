@@ -111,6 +111,12 @@ def fetch_savings_balance(page: Page) -> float | None:
     balance", or worked back from the first row that has one (see
     `balance_from_rows()`). Returns None if there are no rows or no row
     shows a closing balance (e.g. HDFC changes the markup)."""
+    # The rows draw a moment after the page opens. Read too early, no row was there and the old balance
+    # was kept (three fetches on 2026-11-30): wait for the first row, as fetch_savings_rows does.
+    try:
+        page.wait_for_selector(ROW_SELECTOR, timeout=15_000)
+    except PlaywrightTimeoutError:
+        return None
     items = page.locator(ROW_SELECTOR)
     rows = []
     for i in range(items.count()):

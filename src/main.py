@@ -86,6 +86,11 @@ def run() -> str:
             # pagination — the balance only means "current balance" off
             # whatever page is showing first (newest transaction).
             savings_balance = fetch_savings_balance(page)
+            if savings_balance is None:
+                # kept for the next look at why the balance was not on the page
+                with suppress(Exception):
+                    config.ensure_output_dir()
+                    (config.OUTPUT_DIR / "debug_savings_balance.html").write_text(page.content(), encoding="utf-8")
             savings_raw = fetch_savings_rows(
                 page,
                 last4=savings_last4,
@@ -207,7 +212,11 @@ def run() -> str:
     savings_id = store.ingest.ensure_account(conn, "HDFC", "checking", savings_last4)
     added = store.ingest.upsert_rows(conn, savings_id, savings_new_rows)
     if savings_balance is None:
-        warnings.append("savings balance not read; kept the previous one")
+        # Not read off the page: work it out from the saved rows (the newest balance the bank printed,
+        # plus every newer row). Only when even that fails is the previous balance kept.
+        savings_balance = store.ingest.balance_from_saved_rows(conn, savings_id)
+        warnings.append("savings balance not read off the page; worked out from the rows"
+                        if savings_balance is not None else "savings balance not read; kept the previous one")
     store.ingest.set_balance(conn, savings_id, savings_balance)
     for last4, (settled, unsettled, overview) in card_reads.items():
         card_id = store.ingest.ensure_account(conn, "HDFC", "credit", last4)
