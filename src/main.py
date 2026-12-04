@@ -198,6 +198,15 @@ def run() -> str:
                 if i < len(tiles) - 1:
                     navigate.goto_creditcard_list(page)  # back to the list for the next card
 
+            # Dumps of pages not read yet (past statements, deposits, the statement date picker), for a
+            # later reader. Never changes the data above and never stops the run.
+            try:
+                status.write("snapshot", "Saving page snapshots…")
+                from . import snapshot
+                snapshot.take(page)
+            except Exception as exc:
+                print(f"snapshot skipped: {exc}", flush=True)
+
             status.write("logging-out", "Logging out of HDFC…")
             print("\nLogging out...")
             navigate.logout(page)
