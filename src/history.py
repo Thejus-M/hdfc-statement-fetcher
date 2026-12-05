@@ -23,7 +23,6 @@ from datetime import date
 from playwright.sync_api import Page
 
 from . import config, navigate, store
-from .fetch_creditcard import _row_mark
 from .guard import dump, run_main
 from .main import _rows
 
@@ -49,34 +48,27 @@ def month_plan(years: list[str], today: date) -> list[tuple[int, int]]:
     return out
 
 
+_ROWS_JS = """() => [...document.querySelectorAll('bb-card-statement-table .bb-stack:not(.cc-statement-table-header)')]
+  .map(r => {
+    const t = sel => (r.querySelector(sel)?.innerText || '').trim();
+    const sign = r.querySelector('[class*="credit-sign"], [bbbackgroundimage*="credit"]') ? 'Cr'
+               : r.querySelector('[class*="debit-sign"], [bbbackgroundimage*="debit"]') ? 'Dr' : '';
+    return {date: t('.col-sm-2.ps-2'), desc: t('.col-sm-7'), amount: t('.col-sm-2.text-end'), sign};
+  })"""
+
+
 def _read_rows(page: Page) -> list[dict]:
-    """Raw rows of the month shown: any table row with a date cell and an amount."""
+    """Raw rows of the month shown. Each row of HDFC's statement table is a
+    .bb-stack of divs (not a <table>): date, details, amount, debit/credit icon."""
     out = []
-    rows = page.locator("table tr")
-    for i in range(rows.count()):
-        row = rows.nth(i)
-        cells = row.locator("td")
-        texts = [t.strip() for t in cells.all_inner_texts()]
-        if len(texts) < 3:
+    for r in page.evaluate(_ROWS_JS):
+        if not _DATE_RE.match(r["date"]) or not _AMOUNT_RE.search(r["amount"].replace(" ", "")):
             continue
-        d = next((j for j, t in enumerate(texts) if _DATE_RE.match(t)), None)
-        a = next((j for j in range(len(texts) - 1, -1, -1) if _AMOUNT_RE.search(texts[j]) and j != d), None)
-        if d is None or a is None:
-            continue
-        rest = [j for j in range(len(texts)) if j not in (d, a) and texts[j]]
-        desc_j = max(rest, key=lambda j: len(texts[j]), default=None)
-        if desc_j is None:
-            continue
-        mark = ""
-        with suppress(Exception):
-            mark = _row_mark(row, cells, icon_cell=a + 1, amount_cell=a)
-        if not mark and re.search(r"\bcr\b|\+", texts[a], re.I):
-            mark = "Cr"
         out.append({
-            "date_text": _DATE_RE.match(texts[d]).group(0).strip(),
-            "description_text": texts[desc_j].splitlines()[0].strip(),
-            "amount_text": texts[a],
-            "dr_cr_text": mark,
+            "date_text": _DATE_RE.match(r["date"]).group(0).strip(),
+            "description_text": r["desc"].splitlines()[0].strip() if r["desc"] else "",
+            "amount_text": r["amount"].replace("\n", "").strip(),
+            "dr_cr_text": r["sign"] or ("Cr" if re.search(r"\bcr\b", r["amount"], re.I) else ""),
         })
     return out
 
@@ -86,15 +78,20 @@ def _show_month(page: Page, year: int, month: int) -> str:
     page.locator(YEAR_SELECT).first.select_option(label=str(year))
     page.wait_for_timeout(500)
     page.locator(MONTH_SELECT).first.select_option(label=MONTHS[month - 1])
-    heading = f"{MONTHS[month - 1]} {year}"
-    for _ in range(90):  # up to 45 s: a month with many rows loads slowly
+    heading = f"Billed Transactions for {MONTHS[month - 1]} {year}"
+    empty_seen = 0
+    for _ in range(90):  # up to 45 s; rows win over the "no transactions" note, which can show after them
         page.wait_for_timeout(500)
         body = page.locator("body").inner_text()
-        if heading in body:
-            if EMPTY_RE.search(body):
+        if heading not in body:
+            continue
+        if _read_rows(page):
+            page.wait_for_timeout(1500)  # let the whole list draw
+            return "rows"
+        if EMPTY_RE.search(body):
+            empty_seen += 1
+            if empty_seen >= 6:  # 3 s with the note and still no rows
                 return "empty"
-            if _read_rows(page):
-                return "rows"
     return "unknown"
 
 
