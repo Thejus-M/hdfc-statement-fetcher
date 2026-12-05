@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # HDFC card history: reads every month of each card's Past Statements page
-# (newest back to the oldest year offered), saves the new rows as tracked, and
+# (newest back to the oldest year offered), saves the new rows (untracked: the next Cashew sync sends them), and
 # marks each card read in full. HDFC_HEADED=1 shows the browser window.
 # It takes longer than a normal fetch: one page per month.
 set -euo pipefail

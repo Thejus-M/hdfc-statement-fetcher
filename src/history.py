@@ -7,8 +7,8 @@ billed rows the page shows ("No transactions made in the selected month" is an
 empty month). "Get Statement" (download/email) is never clicked.
 
 Rows already saved are skipped (same day and amount, counted per day), so the
-normal fetch's rows are never copied. Every new row is marked tracked: it is
-old history, not new spending to send to Cashew. When every month of every
+normal fetch's rows are never copied. New rows are left untracked, so the next
+Cashew sync sends them. When every month of every
 year offered was read, the card is marked as holding its full history.
 
 The savings account's old periods are download/email only: not read here.
@@ -147,8 +147,8 @@ def _save(last4: str, raws: list[dict]) -> tuple[int, int]:
     store.ingest.upsert_rows(conn, aid, new)
     store.ingest.merge_same_rows(conn, aid)
     after = {r[0] for r in conn.execute("SELECT id FROM transactions WHERE account_id = ?", (aid,))}
-    added = after - before
-    return len(added), store.ingest.mark_tracked(conn, added)
+    # left untracked: the next Cashew sync sends them (the user wants the history in Cashew too)
+    return len(after - before), 0
 
 
 def run():
@@ -176,7 +176,7 @@ def run():
                         dump(page, config.OUTPUT_DIR, f"history-card-{last4}")
                     raws, complete = [], False
                 added, tracked = _save(last4, raws)
-                part = f"card ••{last4}: {len(raws)} rows read, {added} new ({tracked} marked tracked)"
+                part = f"card ••{last4}: {len(raws)} rows read, {added} new (sent by the next Cashew sync)"
                 if complete:
                     conn = store.conn()
                     first = store.ingest.mark_full_history(conn, store.ingest.account_id("HDFC", "credit", last4))
