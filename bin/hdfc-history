@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# HDFC full history from statement files: downloads every card and savings statement
-# HDFC offers into output/statements/, saves the rows, marks accounts read in full.
-#   --offline: no login; only read the files already downloaded.
-#   HDFC_HEADED=1 shows the browser window.
-# It takes longer than a normal fetch: one download per month.
+# HDFC card history: reads every month of each card's Past Statements page
+# (newest back to the oldest year offered), saves the new rows as tracked, and
+# marks each card read in full. HDFC_HEADED=1 shows the browser window.
+# It takes longer than a normal fetch: one page per month.
 set -euo pipefail
 
 HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
