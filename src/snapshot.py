@@ -56,11 +56,38 @@ def _cards(page: Page, notes: list[str]) -> None:
                 navigate.goto_creditcard_list(page)
             navigate.open_creditcard_tile(page, i)
             if navigate.open_past_statements_tab(page):
-                _snap(page, f"past-statements-{tile.get('last4') or i}")
+                last4 = tile.get('last4') or i
+                _snap(page, f"past-statements-{last4}")
+                _past_month_probe(page, last4, notes)
                 done += 1
         except Exception as exc:
             notes.append(f"card {i}: {first_line(exc, 80)}")
     notes.append(f"cards: {done}/{len(tiles)} past statements")
+
+
+def _past_month_probe(page: Page, last4, notes: list[str]) -> None:
+    """Lists the year and month choices of Past Statements, then opens the
+    oldest month with rows it can find (one dump), to learn how far back the
+    card's statements go and how the billed rows look."""
+    try:
+        selects = page.locator("select")
+        opts = []
+        for i in range(selects.count()):
+            opts.append([t.strip() for t in selects.nth(i).locator("option").all_inner_texts() if t.strip()])
+        print(f"Card {last4} past-statement choices: {opts}", flush=True)
+        years = next((o for o in opts if o and all(re.fullmatch(r"\d{4}", y) for y in o)), [])
+        if not years:
+            notes.append(f"card {last4}: year list not found ({len(opts)} selects)")
+            return
+        notes.append(f"card {last4}: years {years[-1]}..{years[0]}")
+        year_sel = next(selects.nth(i) for i in range(selects.count()) if opts[i] == years)
+        year_sel.select_option(label=min(years))
+        page.wait_for_timeout(1500)
+        get = page.locator("button").filter(has_text=re.compile(r"get statement", re.I)).first
+        _click(get, page, 5000)
+        _snap(page, f"past-{last4}-{min(years)}")
+    except Exception as exc:
+        notes.append(f"card {last4} past probe: {first_line(exc, 80)}")
 
 
 def _open_fd_list(page: Page) -> None:
@@ -98,6 +125,34 @@ def _statement_picker(page: Page, notes: list[str]) -> None:
         return
     _click(button.first, page, 3000)
     _snap(page, "savings-statement")
+    # The period list: what each non-recent option shows (rows on the page, or only download/email).
+    period = page.locator("select[data-role='dropdown'], select").first
+    try:
+        labels = [t.strip() for t in period.locator("option").all_inner_texts() if t.strip()]
+        notes.append("periods: " + ", ".join(labels))
+        print("Savings statement periods: " + " | ".join(labels), flush=True)
+        for label in ("Previous Financial Year", "Custom Date"):
+            if label in labels:
+                period.select_option(label=label)
+                page.wait_for_timeout(4000)
+                _snap(page, "savings-" + label.lower().replace(" ", "-"))
+                buttons = [b.strip() for b in page.locator("button").all_inner_texts() if b.strip()][:40]
+                print(f"After '{label}': buttons: " + " | ".join(buttons), flush=True)
+        # Custom Date: open the From Date calendar to see how far back it goes
+        frm = page.locator("input[placeholder='From Date']").first
+        if frm.count() and frm.is_enabled():
+            _click(frm, page, 1500)
+            _snap(page, "savings-custom-from-calendar")
+            for sel in ("select[title*='year' i]", "select[aria-label*='year' i]"):
+                years = page.locator(sel)
+                if years.count():
+                    ys = [y.strip() for y in years.first.locator("option").all_inner_texts()]
+                    print("Custom Date years offered: " + ", ".join(ys), flush=True)
+                    notes.append(f"custom years {ys[0] if ys else '?'}..{ys[-1] if ys else '?'}")
+                    break
+            page.keyboard.press("Escape")
+    except Exception as exc:
+        notes.append(f"periods: {first_line(exc, 80)}")
     picker = page.locator(DATE_PICKER)
     if picker.count() == 0:
         notes.append("statement: page dumped, no date picker found")
