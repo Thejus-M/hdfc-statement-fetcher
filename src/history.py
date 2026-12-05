@@ -73,6 +73,15 @@ def _read_rows(page: Page) -> list[dict]:
     return out
 
 
+def _one(r: dict) -> tuple:
+    return (r["date_text"], r["description_text"], r["amount_text"], r["dr_cr_text"])
+
+
+def _key(rows: list[dict]) -> frozenset:
+    """The month's rows as a set, to see the previous month's rows shown again."""
+    return frozenset(_one(r) for r in rows)
+
+
 def _show_month(page: Page, year: int, month: int) -> str:
     """Picks the month; returns 'rows', 'empty' or 'unknown' once the page shows it."""
     page.locator(YEAR_SELECT).first.select_option(label=str(year))
@@ -105,12 +114,26 @@ def _card_months(page: Page, last4: str) -> tuple[list[dict], bool]:
     plan = month_plan(years, date.today())
     _log(f"card ••{last4}: {len(plan)} months to read ({plan[-1][0]}-{plan[-1][1]:02d} to {plan[0][0]}-{plan[0][1]:02d})" if plan else f"card ••{last4}: no years listed")
     raws, complete, dumped = [], bool(plan), set()
+    prev: frozenset = frozenset()
+    seen: set = set()  # rows read in an earlier month: never added twice
     for year, month in plan:
         try:
             state = _show_month(page, year, month)
         except Exception as exc:
             state = f"error {exc!r}"[:120]
         rows = _read_rows(page) if state == "rows" else []
+        # A month with no bill keeps the previous month's rows on screen for a moment before
+        # "No transactions..." shows: the same rows again are stale, not this month's.
+        if rows and _key(rows) == prev:
+            page.wait_for_timeout(5000)
+            rows = _read_rows(page)
+            if not rows or _key(rows) == prev:
+                state, rows = "empty", []
+        if rows:
+            prev = _key(rows)
+        fresh = [r for r in rows if _one(r) not in seen]
+        seen.update(_one(r) for r in rows)
+        rows = fresh
         _log(f"card ••{last4} {year}-{month:02d}: {state}, {len(rows)} rows")
         if state in ("rows", "unknown") and state not in dumped:
             # the first month with rows, and the first the reader could not read: kept to check the reader
