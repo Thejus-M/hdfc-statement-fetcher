@@ -17,5 +17,5 @@ fi
 
 cd "$PROJECT"
 mkdir -p output
-export HDFC_FULL_HISTORY=1
+export HDFC_FULL_HISTORY=1  # same as: bin/hdfc-fetch --all
 exec .venv/bin/python -m src.main "$@"

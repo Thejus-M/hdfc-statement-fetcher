@@ -38,7 +38,7 @@ CUTOFF_DAYS = 90
 # shows, back to the oldest. No date cutoff, no stopping at a saved row, and
 # the page/scroll caps are lifted. Rows already saved are not duplicated: the
 # save step keys each row by its id.
-FULL_HISTORY = os.environ.get("HDFC_FULL_HISTORY") == "1"
+FULL_HISTORY = os.environ.get("HDFC_FULL_HISTORY") == "1" or "--all" in sys.argv[1:]
 
 
 def _saved_ids(account_type: str, last4: str) -> set[str]:
@@ -248,6 +248,17 @@ def run() -> str:
         if gap is not None and abs(gap) >= 1:
             warnings.append(f"card ••{last4}: the saved purchases differ from HDFC's unbilled amount by ₹{gap:,.2f}")
 
+    history = ""
+    if FULL_HISTORY:
+        # the read went back to the oldest row HDFC shows: mark each account as holding its full history
+        firsts = []
+        for aid, name in [(savings_id, f"savings ••{savings_last4}")] + [
+                (store.ingest.account_id("HDFC", "credit", l4), f"card ••{l4}") for l4 in card_reads]:
+            first = store.ingest.mark_full_history(conn, aid)
+            if first:
+                firsts.append(f"{name} from {date.fromisoformat(first):%d %b %Y}")
+        history = " Full history: " + ", ".join(firsts) + "." if firsts else ""
+
     if sys.stdout.isatty():  # the widget log gets counts only
         export.print_table(savings_new_rows, "HDFC Savings/Current (new)")
         for tile in tiles:
@@ -255,7 +266,7 @@ def run() -> str:
             export.print_table(settled, f"HDFC Credit Card — {tile['name'] or tile['last4']} (new)")
 
     message = (f"HDFC: {added} new transactions ({len(savings_new_rows)} savings, {len(cc_new_rows)} card), "
-               f"{store.ingest.count(conn, 'HDFC')} saved.")
+               f"{store.ingest.count(conn, 'HDFC')} saved.{history}")
     if warnings:
         message += " Warnings: " + "; ".join(warnings)
     return message, added, store.ingest.count(conn, 'HDFC')
