@@ -125,7 +125,7 @@ def _card_months(page: Page, last4: str) -> tuple[list[dict], bool]:
 
 
 def _save(last4: str, raws: list[dict]) -> tuple[int, int]:
-    """Saves the new rows and marks them tracked. Returns (added, tracked)."""
+    """Saves the new rows (left untracked). Returns (added, 0)."""
     conn = store.conn()
     aid = store.ingest.ensure_account(conn, "HDFC", "credit", last4)
     rows = _rows(raws, "credit", last4)
