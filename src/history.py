@@ -87,7 +87,7 @@ def _show_month(page: Page, year: int, month: int) -> str:
     page.wait_for_timeout(500)
     page.locator(MONTH_SELECT).first.select_option(label=MONTHS[month - 1])
     heading = f"{MONTHS[month - 1]} {year}"
-    for _ in range(40):  # up to 20 s for the month to load
+    for _ in range(90):  # up to 45 s: a month with many rows loads slowly
         page.wait_for_timeout(500)
         body = page.locator("body").inner_text()
         if heading in body:
@@ -107,7 +107,7 @@ def _card_months(page: Page, last4: str) -> tuple[list[dict], bool]:
     years = [y.strip() for y in page.locator(f"{YEAR_SELECT} option").all_inner_texts()]
     plan = month_plan(years, date.today())
     _log(f"card ••{last4}: {len(plan)} months to read ({plan[-1][0]}-{plan[-1][1]:02d} to {plan[0][0]}-{plan[0][1]:02d})" if plan else f"card ••{last4}: no years listed")
-    raws, complete, dumped = [], bool(plan), False
+    raws, complete, dumped = [], bool(plan), set()
     for year, month in plan:
         try:
             state = _show_month(page, year, month)
@@ -115,10 +115,12 @@ def _card_months(page: Page, last4: str) -> tuple[list[dict], bool]:
             state = f"error {exc!r}"[:120]
         rows = _read_rows(page) if state == "rows" else []
         _log(f"card ••{last4} {year}-{month:02d}: {state}, {len(rows)} rows")
-        if state == "rows" and not dumped:
+        if state in ("rows", "unknown") and state not in dumped:
+            # the first month with rows, and the first the reader could not read: kept to check the reader
             with suppress(Exception):
-                dump(page, config.OUTPUT_DIR, f"history-{last4}-{year}-{month:02d}")
-            dumped = True
+                where = dump(page, config.OUTPUT_DIR, f"history-{last4}-{year}-{month:02d}-{state}")
+                _log(f"  page saved: {where}")
+            dumped.add(state)
         if state not in ("rows", "empty"):
             complete = False
         raws += rows
