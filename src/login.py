@@ -536,13 +536,14 @@ def _choose_sms_channel(page: Page) -> None:
         _otp_requested = True               # HDFC sent the OTP without asking
         return
     dump(page, config.OUTPUT_DIR, "channel-popup")  # before the choice, for checking
-    options = page.locator(f"{CHANNEL_OPTIONS} label")
-    labels = [options.nth(i).inner_text() for i in range(options.count())]
+    # Each choice is a radio input; its text is the label around it (or its parent).
+    radios = page.locator("#mfa-channel-selection-modal-body:visible input[type=radio]")
+    labels = [radios.nth(i).evaluate("e => (e.closest('label') || e.parentElement).innerText") for i in range(radios.count())]
     index = _pick_sms_only(labels)
     if index is None:
         fail(page, config.OUTPUT_DIR, "channel-sms",
              "HDFC's popup has no SMS-only option (" + " | ".join(labels)[:120] + ")")
-    options.nth(index).click()
+    radios.nth(index).check(force=True)
     page.locator(f"{GET_OTP_BUTTON}:visible").first.click()
     _otp_requested = True
     print("Asked HDFC for the OTP by SMS only.", flush=True)
