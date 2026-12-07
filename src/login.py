@@ -498,7 +498,8 @@ def _choose_otp_method(page: Page) -> None:
     """Opens "OR verify using other method" in the Kavach popup and picks the OTP item.
     Waits for the next screen (SMS channel popup or OTP box) before it returns."""
     dump(page, config.OUTPUT_DIR, "kavach-popup")  # before the choice, for checking
-    toggle = page.locator(KAVACH_OTHER_METHOD).first
+    # The page has two copies of this id; only the visible one is on screen.
+    toggle = page.locator(f"{KAVACH_OTHER_METHOD}:visible").first
     try:
         toggle.wait_for(state="visible", timeout=10_000)
     except PlaywrightTimeoutError:
@@ -542,7 +543,7 @@ def _choose_sms_channel(page: Page) -> None:
         fail(page, config.OUTPUT_DIR, "channel-sms",
              "HDFC's popup has no SMS-only option (" + " | ".join(labels)[:120] + ")")
     options.nth(index).click()
-    page.locator(GET_OTP_BUTTON).click()
+    page.locator(f"{GET_OTP_BUTTON}:visible").first.click()
     _otp_requested = True
     print("Asked HDFC for the OTP by SMS only.", flush=True)
 
