@@ -52,21 +52,36 @@ def ensure_logged_in(playwright: Playwright) -> tuple[Browser, BrowserContext, P
     config.SESSION_STATE_PATH.unlink(missing_ok=True)
     status.write("opening-login", "Opening HDFC login…")
     browser, context, page = browser_mod.open_context(playwright)
+    global _otp_requested
+    _otp_requested = False
     try:
         if config.PASSWORD_LOGIN:
-            _password_login(page)
+            try:
+                _password_login(page)
+            except ActionNeeded:
+                raise                        # a refused password, a block or a CAPTCHA: no second login
+            except FetchError as exc:
+                if _otp_requested:
+                    raise                    # the OTP was sent: a second login would send another
+                print(f"Password login stopped before the OTP ({first_line(exc, 120)}). Using the QR code.", flush=True)
+                _qr_login(page)
         else:
-            _open_login_page(page)
-            popups.check_login_blockers(page)
-            popups.close_cookie_banner(page)
-            qr_img = _open_qr(page)
-            _interactive_qr_login(page, qr_img)
+            _qr_login(page)
     except BaseException:
         (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
         _abandon_session(page)
         raise
     (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
     return browser, context, page
+
+
+def _qr_login(page: Page) -> None:
+    """Logs in with the QR code in the HDFC mobile app."""
+    _open_login_page(page)
+    popups.check_login_blockers(page)
+    popups.close_cookie_banner(page)
+    qr_img = _open_qr(page)
+    _interactive_qr_login(page, qr_img)
 
 
 def _abandon_session(page: Page) -> None:
@@ -405,9 +420,27 @@ def _open_password_page(page: Page) -> None:
         fail(page, config.OUTPUT_DIR, "login-page", "The HDFC login form didn't show")
 
 
+# The Kavach verification popup (after the password): App Notification is the
+# default and is never clicked, because it sends a prompt to the HDFC app and waits there.
+KAVACH_POPUP = "#mfa-kavach-choose-authenticator-modal-body, #mfa-choose-authenticator-modal-body"
+KAVACH_OTHER_METHOD = "#accordion-toggle-btn"          # "OR verify using other method"
+AUTHENTICATOR_ITEMS = "#authenticator-list > *"        # filled by JavaScript: labels are not in the saved page
+# Set once HDFC has been asked for an OTP. After that a failure must not start a second login.
+_otp_requested = False
+
+
+def _pick_sms_only(labels: list[str]) -> int | None:
+    """Index of the SMS-only option. None when only "SMS and email" (or no SMS) is offered."""
+    for i, text in enumerate(labels):
+        lowered = text.lower()
+        if "sms" in lowered and "mail" not in lowered:
+            return i
+    return None
+
+
 def _password_login(page: Page) -> None:
     """Types the customer ID and password once (a wrong password stops the run,
-    so the account is not locked), picks the SMS channel and types the OTP."""
+    so the account is not locked), picks OTP and SMS only, and types the OTP."""
     _open_password_page(page)
     popups.check_login_blockers(page)
     popups.close_cookie_banner(page)
@@ -419,17 +452,22 @@ def _password_login(page: Page) -> None:
     # What the clipboard holds before HDFC sends the OTP: a code there now is not this login's.
     baseline = re.sub(r"\s", "", read_clipboard())
     page.locator(LOGIN_BUTTON).click()
-    if _after_password(page) == "home":
-        _wait_for_dashboard(page)
-        return
+    for _ in range(3):                      # Kavach popup, then at most one more screen
+        step = _after_password(page)
+        if step == "home":
+            _wait_for_dashboard(page)
+            return
+        if step != "kavach":
+            break
+        _choose_otp_method(page)
     _choose_sms_channel(page)
     _enter_otp(page, baseline)
     _wait_for_dashboard(page)
 
 
 def _after_password(page: Page) -> str:
-    """"otp" or "channel" when HDFC asks for an OTP, "home" when it lets the user in.
-    Stops at once when HDFC refuses the customer ID or password."""
+    """"kavach" for the verification popup, "otp" or "channel" when HDFC asks for an OTP,
+    "home" when it lets the user in. Stops at once when HDFC refuses the customer ID or password."""
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         popups.check_login_blockers(page)
@@ -439,6 +477,8 @@ def _after_password(page: Page) -> str:
             return "otp"
         if _shown(page, CHANNEL_POPUP):
             return "channel"
+        if _shown(page, KAVACH_POPUP):
+            return "kavach"
         if page.locator(LOGIN_ERRORS).count():
             raise ActionNeeded("HDFC refused the customer ID or password in .env. "
                                "Stopped after one try so the account doesn't lock.")
@@ -446,17 +486,43 @@ def _after_password(page: Page) -> str:
     fail(page, config.OUTPUT_DIR, "after-password", "No OTP screen appeared after the password")
 
 
+def _choose_otp_method(page: Page) -> None:
+    """Opens "other method" in the Kavach popup and picks the OTP item."""
+    dump(page, config.OUTPUT_DIR, "kavach-popup")  # before the choice, for checking
+    toggle = page.locator(KAVACH_OTHER_METHOD).first
+    if not _shown(page, KAVACH_OTHER_METHOD):
+        fail(page, config.OUTPUT_DIR, "kavach-other", "HDFC's popup has no 'other method' option")
+    if toggle.get_attribute("aria-expanded") != "true":
+        toggle.click()
+    items = page.locator(AUTHENTICATOR_ITEMS).filter(has_text=re.compile(r"otp", re.I))
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for i in range(items.count()):
+            if items.nth(i).is_visible():
+                items.nth(i).click()
+                print("Chose OTP in HDFC's verification popup.", flush=True)
+                return
+        page.wait_for_timeout(300)
+    fail(page, config.OUTPUT_DIR, "kavach-otp", "HDFC's verification popup has no OTP option")
+
+
 def _choose_sms_channel(page: Page) -> None:
-    """Picks the SMS option in HDFC's channel popup and asks for the OTP."""
+    """Picks the SMS-only option in HDFC's channel popup and asks for the OTP."""
+    global _otp_requested
     if not _shown(page, CHANNEL_POPUP):
-        return                                  # HDFC sent the OTP without asking
+        _otp_requested = True               # HDFC sent the OTP without asking
+        return
     dump(page, config.OUTPUT_DIR, "channel-popup")  # before the choice, for checking
-    sms = page.locator(f"{CHANNEL_OPTIONS} label", has_text=re.compile(r"sms|mobile", re.I))
-    if sms.count() == 0:
-        fail(page, config.OUTPUT_DIR, "channel-sms", "HDFC's channel popup has no SMS option")
-    sms.first.click()
+    options = page.locator(f"{CHANNEL_OPTIONS} label")
+    labels = [options.nth(i).inner_text() for i in range(options.count())]
+    index = _pick_sms_only(labels)
+    if index is None:
+        fail(page, config.OUTPUT_DIR, "channel-sms",
+             "HDFC's popup has no SMS-only option (" + " | ".join(labels)[:120] + ")")
+    options.nth(index).click()
     page.locator(GET_OTP_BUTTON).click()
-    print("Asked HDFC for the OTP by SMS.", flush=True)
+    _otp_requested = True
+    print("Asked HDFC for the OTP by SMS only.", flush=True)
 
 
 def _enter_otp(page: Page, baseline: str) -> None:
@@ -489,7 +555,10 @@ def _enter_otp(page: Page, baseline: str) -> None:
         print(f"OTP received from the {source}; typing it.", flush=True)
         box.press_sequentially(otp, delay=random.uniform(60, 140))
         del otp
-        page.locator(OTP_SUBMIT_BUTTON).click()
+        try:
+            page.locator(OTP_SUBMIT_BUTTON).click(timeout=10_000)
+        except PlaywrightTimeoutError:
+            box.press("Enter")              # the Submit button stayed disabled: Enter submits too
         status.write("otp-checking", "Checking the OTP…")
         result = _otp_result(page)
         if result == "ok":
