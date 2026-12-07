@@ -422,11 +422,19 @@ def _open_password_page(page: Page) -> None:
 
 # The Kavach verification popup (after the password): App Notification is the
 # default and is never clicked, because it sends a prompt to the HDFC app and waits there.
-KAVACH_POPUP = "#mfa-kavach-choose-authenticator-modal-body, #mfa-choose-authenticator-modal-body"
-KAVACH_OTHER_METHOD = "#accordion-toggle-btn"          # "OR verify using other method"
-AUTHENTICATOR_ITEMS = "#authenticator-list > *"        # filled by JavaScript: labels are not in the saved page
+KAVACH_POPUP = "#bb-alert-dialog"                      # "Verify It's You" (the saved page: role=alertdialog)
+KAVACH_OTHER_METHOD = "#accordion-toggle-btn"          # "OR verify using other method" (its container starts hidden)
+AUTHENTICATOR_ITEMS = "#accordion-authenticator-list > *, #authenticator-list > *"  # filled by JavaScript: "OTP Send Now"
 # Set once HDFC has been asked for an OTP. After that a failure must not start a second login.
 _otp_requested = False
+
+
+def _kavach_showing(page: Page) -> bool:
+    """True while HDFC's "Verify It's You" popup is on screen."""
+    dialog = page.locator(KAVACH_POPUP)
+    if dialog.count() == 0 or not dialog.first.is_visible():
+        return False
+    return bool(re.search(r"Verify It.s You|other method|App Notification", dialog.first.inner_text(), re.I))
 
 
 def _pick_sms_only(labels: list[str]) -> int | None:
@@ -477,7 +485,7 @@ def _after_password(page: Page) -> str:
             return "otp"
         if _shown(page, CHANNEL_POPUP):
             return "channel"
-        if _shown(page, KAVACH_POPUP):
+        if _kavach_showing(page):
             return "kavach"
         if page.locator(LOGIN_ERRORS).count():
             raise ActionNeeded("HDFC refused the customer ID or password in .env. "
@@ -487,10 +495,13 @@ def _after_password(page: Page) -> str:
 
 
 def _choose_otp_method(page: Page) -> None:
-    """Opens "other method" in the Kavach popup and picks the OTP item."""
+    """Opens "OR verify using other method" in the Kavach popup and picks the OTP item.
+    Waits for the next screen (SMS channel popup or OTP box) before it returns."""
     dump(page, config.OUTPUT_DIR, "kavach-popup")  # before the choice, for checking
     toggle = page.locator(KAVACH_OTHER_METHOD).first
-    if not _shown(page, KAVACH_OTHER_METHOD):
+    try:
+        toggle.wait_for(state="visible", timeout=10_000)
+    except PlaywrightTimeoutError:
         fail(page, config.OUTPUT_DIR, "kavach-other", "HDFC's popup has no 'other method' option")
     if toggle.get_attribute("aria-expanded") != "true":
         toggle.click()
@@ -501,9 +512,20 @@ def _choose_otp_method(page: Page) -> None:
             if items.nth(i).is_visible():
                 items.nth(i).click()
                 print("Chose OTP in HDFC's verification popup.", flush=True)
+                _wait_for_next_screen(page)
                 return
         page.wait_for_timeout(300)
     fail(page, config.OUTPUT_DIR, "kavach-otp", "HDFC's verification popup has no OTP option")
+
+
+def _wait_for_next_screen(page: Page) -> None:
+    """Waits until the SMS channel popup or the OTP box shows (15 s)."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if _shown(page, CHANNEL_POPUP) or _shown(page, OTP_INPUT):
+            return
+        page.wait_for_timeout(300)
+    fail(page, config.OUTPUT_DIR, "after-otp-method", "HDFC did not show the SMS option or the OTP box after OTP was chosen")
 
 
 def _choose_sms_channel(page: Page) -> None:

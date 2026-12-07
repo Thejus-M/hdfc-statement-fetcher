@@ -32,7 +32,7 @@ class SavedPageTest(unittest.TestCase):
         self.html = SAVED_PAGE.read_text(encoding="utf-8", errors="ignore")
 
     def test_kavach_selectors_exist(self):
-        for selector_id in ("mfa-kavach-choose-authenticator-modal-body", "accordion-toggle-btn",
+        for selector_id in ("bb-alert-dialog", "accordion-toggle-btn", "accordion-authenticator-list",
                             "accordion-mfa", "authenticator-list", "app-notification-btn"):
             with self.subTest(id=selector_id):
                 self.assertRegex(self.html, rf'id="{re.escape(selector_id)}"')
