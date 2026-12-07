@@ -20,6 +20,11 @@ CREDITCARD_URL = os.environ.get(
 )
 SAVINGS_ACCOUNT_ID = os.environ.get("HDFC_SAVINGS_ACCOUNT_ID", "")
 CUSTOMER_ID = os.environ.get("HDFC_CUSTOMER_ID", "")  # optional; QR login doesn't need it
+# Password login (customer ID, password, SMS OTP). Used when both are set;
+# without them the QR login is used. HDFC_USERNAME falls back to HDFC_CUSTOMER_ID.
+USERNAME = os.environ.get("HDFC_USERNAME", "") or CUSTOMER_ID
+PASSWORD = os.environ.get("HDFC_PASSWORD", "")
+PASSWORD_LOGIN = bool(USERNAME and PASSWORD)
 
 
 def ensure_output_dir() -> Path:

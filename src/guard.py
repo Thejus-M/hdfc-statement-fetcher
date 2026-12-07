@@ -391,6 +391,49 @@ def read_line(prompt: str, hidden: bool, timeout: float) -> str | None:
     return line.strip()
 
 
+def read_clipboard() -> str:
+    """The Wayland clipboard as text ("" when empty, not text, or no
+    clipboard). sms-otp-clip puts each OTP SMS's code there."""
+    try:
+        out = subprocess.run(["wl-paste", "--no-newline", "--type", "text/plain"],
+                             capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def read_otp(prompt: str, digits: int, timeout: float, baseline: str) -> tuple[str | None, str]:
+    """An OTP from whichever comes first: a line typed at the terminal or
+    sent on stdin by the widget ("resend" included), or a new code on the
+    clipboard. A clipboard value counts only when it differs from
+    `baseline` (what the clipboard held before the OTP was sent) and is
+    exactly `digits` digits. Returns (value, "typed" | "clipboard"), or
+    (None, "") after `timeout` seconds. Closed input means cancelled."""
+    deadline = time.monotonic() + timeout
+    code_re = re.compile(rf"\d{{{digits}}}")
+    typed: list[str] = []
+    if sys.stdin.isatty():
+        threading.Thread(target=lambda: typed.append(getpass.getpass(prompt)), daemon=True).start()
+    else:
+        print(prompt, flush=True)
+    while time.monotonic() < deadline:
+        if typed:
+            return typed[0].strip(), "typed"
+        if not sys.stdin.isatty():
+            ready, _, _ = select.select([sys.stdin], [], [], 1.0)
+            if ready:
+                line = sys.stdin.readline()
+                if not line:
+                    raise Cancelled("Input closed")
+                return line.strip(), "typed"
+        else:
+            time.sleep(1.0)
+        clip = re.sub(r"\s", "", read_clipboard())
+        if clip != baseline and code_re.fullmatch(clip):
+            return clip, "clipboard"
+    return None, ""
+
+
 # --- run lifecycle ------------------------------------------------------------
 
 def _on_signal(signum, frame):

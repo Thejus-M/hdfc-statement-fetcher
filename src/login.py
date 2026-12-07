@@ -7,6 +7,7 @@ import base64
 import io
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -27,7 +28,7 @@ from playwright.sync_api import (
 from . import browser as browser_mod
 from . import config
 from . import popups, status
-from .guard import FetchError, dump, fail, first_line, mask_digits
+from .guard import ActionNeeded, FetchError, dump, drain_stdin, fail, first_line, mask_digits, read_clipboard, read_otp
 
 # How long to wait for the post-QR-scan dashboard to load. Generous since a
 # human needs time to physically open their phone and scan the code.
@@ -44,18 +45,22 @@ _DASHBOARD_READY_SELECTOR = "#bb-menu-header-cards-button"
 
 
 def ensure_logged_in(playwright: Playwright) -> tuple[Browser, BrowserContext, Page]:
-    """Opens a fresh browser and logs in with a QR scan. A saved session is
+    """Opens a fresh browser and logs in: with the customer ID, password and
+    SMS OTP when both are in .env, else with a QR scan. A saved session is
     never reused: every run logs out at the end (which kills the session on
     HDFC's side), and HDFC force-logs-out on reload anyway."""
     config.SESSION_STATE_PATH.unlink(missing_ok=True)
     status.write("opening-login", "Opening HDFC login…")
     browser, context, page = browser_mod.open_context(playwright)
     try:
-        _open_login_page(page)
-        popups.check_login_blockers(page)
-        popups.close_cookie_banner(page)
-        qr_img = _open_qr(page)
-        _interactive_qr_login(page, qr_img)
+        if config.PASSWORD_LOGIN:
+            _password_login(page)
+        else:
+            _open_login_page(page)
+            popups.check_login_blockers(page)
+            popups.close_cookie_banner(page)
+            qr_img = _open_qr(page)
+            _interactive_qr_login(page, qr_img)
     except BaseException:
         (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
         _abandon_session(page)
@@ -346,6 +351,11 @@ def _interactive_qr_login(page: Page, qr_img) -> None:
         page.wait_for_timeout(1000)
 
     (config.OUTPUT_DIR / "qr.png").unlink(missing_ok=True)
+    _wait_for_dashboard(page)
+
+
+def _wait_for_dashboard(page: Page) -> None:
+    """Waits for the dashboard after a login step, closing post-login nags on the way."""
     status.write("logged-in", "Logged in — reading your accounts…")
     deadline = time.monotonic() + POST_LOGIN_TIMEOUT_S
     while not page.locator(_DASHBOARD_READY_SELECTOR).count():
@@ -355,9 +365,156 @@ def _interactive_qr_login(page: Page, qr_img) -> None:
                 f"({_DASHBOARD_READY_SELECTOR!r} never appeared). Current URL: {page.url!r}.")
         popups.dismiss(page)  # password-expiry reminders, offers, KYC nags
         if browser_mod.looks_logged_out(page) and "/retail-app/" not in page.url:
-            raise FetchError("HDFC returned to the login page right after the scan. Fetch again.")
+            raise FetchError("HDFC returned to the login page right after the password or OTP step. Fetch again.")
         page.wait_for_timeout(1000)
     print("Dashboard detected — logged in.")
+
+
+# --- customer ID, password and SMS OTP ----------------------------------------
+# Used when HDFC_USERNAME and HDFC_PASSWORD are set in .env. The login form ids
+# come from output/debug_login.html. The channel popup and the OTP box follow
+# the same markup and are not yet confirmed by a live run: a failed step saves
+# its page to output/ for checking.
+
+USERNAME_INPUT = "#username"
+PASSWORD_INPUT = "#password"
+LOGIN_BUTTON = "#kc-login"
+CHANNEL_POPUP = "#mfa-channel-selection-modal-body"
+CHANNEL_OPTIONS = "#channel-selection-options"
+GET_OTP_BUTTON = "#mfa-get-otp-btn"
+OTP_INPUT = "#otpValue"
+OTP_SUBMIT_BUTTON = "#otp-submit-btn"
+LOGIN_ERRORS = "#login-errors:visible, #password-errors:visible, #generalErrorMessage:visible"
+OTP_DIGITS = 6
+MAX_WRONG_OTPS = 3
+OTP_WAIT_S = 300
+
+
+def _shown(page: Page, selector: str) -> bool:
+    loc = page.locator(selector)
+    return loc.count() > 0 and loc.first.is_visible()
+
+
+def _open_password_page(page: Page) -> None:
+    """Loads the login page and waits for the customer ID box."""
+    page.goto(config.LOGIN_URL, wait_until="domcontentloaded", timeout=45_000)
+    try:
+        page.locator(USERNAME_INPUT).wait_for(state="visible", timeout=30_000)
+    except PlaywrightTimeoutError:
+        popups.check_login_blockers(page)
+        fail(page, config.OUTPUT_DIR, "login-page", "The HDFC login form didn't show")
+
+
+def _password_login(page: Page) -> None:
+    """Types the customer ID and password once (a wrong password stops the run,
+    so the account is not locked), picks the SMS channel and types the OTP."""
+    _open_password_page(page)
+    popups.check_login_blockers(page)
+    popups.close_cookie_banner(page)
+    status.write("logging-in", "Typing your HDFC customer ID and password…")
+    page.locator(USERNAME_INPUT).press_sequentially(config.USERNAME, delay=random.uniform(60, 140))
+    page.wait_for_timeout(random.uniform(400, 900))
+    page.locator(PASSWORD_INPUT).press_sequentially(config.PASSWORD, delay=random.uniform(60, 140))
+    page.wait_for_timeout(random.uniform(400, 900))
+    # What the clipboard holds before HDFC sends the OTP: a code there now is not this login's.
+    baseline = re.sub(r"\s", "", read_clipboard())
+    page.locator(LOGIN_BUTTON).click()
+    if _after_password(page) == "home":
+        _wait_for_dashboard(page)
+        return
+    _choose_sms_channel(page)
+    _enter_otp(page, baseline)
+    _wait_for_dashboard(page)
+
+
+def _after_password(page: Page) -> str:
+    """"otp" or "channel" when HDFC asks for an OTP, "home" when it lets the user in.
+    Stops at once when HDFC refuses the customer ID or password."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        popups.check_login_blockers(page)
+        if "/retail-app/" in page.url:
+            return "home"
+        if _shown(page, OTP_INPUT):
+            return "otp"
+        if _shown(page, CHANNEL_POPUP):
+            return "channel"
+        if page.locator(LOGIN_ERRORS).count():
+            raise ActionNeeded("HDFC refused the customer ID or password in .env. "
+                               "Stopped after one try so the account doesn't lock.")
+        page.wait_for_timeout(500)
+    fail(page, config.OUTPUT_DIR, "after-password", "No OTP screen appeared after the password")
+
+
+def _choose_sms_channel(page: Page) -> None:
+    """Picks the SMS option in HDFC's channel popup and asks for the OTP."""
+    if not _shown(page, CHANNEL_POPUP):
+        return                                  # HDFC sent the OTP without asking
+    dump(page, config.OUTPUT_DIR, "channel-popup")  # before the choice, for checking
+    sms = page.locator(f"{CHANNEL_OPTIONS} label", has_text=re.compile(r"sms|mobile", re.I))
+    if sms.count() == 0:
+        fail(page, config.OUTPUT_DIR, "channel-sms", "HDFC's channel popup has no SMS option")
+    sms.first.click()
+    page.locator(GET_OTP_BUTTON).click()
+    print("Asked HDFC for the OTP by SMS.", flush=True)
+
+
+def _enter_otp(page: Page, baseline: str) -> None:
+    """Shows the OTP prompt, types the code (typed or from the SMS clipboard)
+    and submits it. At most MAX_WRONG_OTPS wrong codes."""
+    box = page.locator(OTP_INPUT)
+    try:
+        box.wait_for(state="visible", timeout=30_000)
+    except PlaywrightTimeoutError:
+        fail(page, config.OUTPUT_DIR, "otp-page", "HDFC's OTP box did not appear")
+    print("OTP page saved:", dump(page, config.OUTPUT_DIR, "otp-page"), flush=True)  # before any digit is typed
+    wrong = 0
+    message = "Enter the OTP sent to your mobile by SMS."
+    auto_note = " It fills in by itself when the SMS arrives."
+    while True:
+        status.write("otp-needed", message + auto_note, digits=OTP_DIGITS, auto=True)
+        print(message, flush=True)
+        drain_stdin()
+        otp, source = read_otp("HDFC OTP: ", OTP_DIGITS, OTP_WAIT_S, baseline)
+        if otp is None:
+            raise FetchError(f"No OTP came within {OTP_WAIT_S // 60} minutes.")
+        if source == "clipboard":
+            print("OTP taken from the clipboard (sms-otp-clip).", flush=True)
+            status.write("otp-filled", "OTP filled in from the SMS.")
+        # A code that fails must not be picked up again from the clipboard.
+        baseline = otp if source == "clipboard" else (re.sub(r"\s", "", read_clipboard()) or baseline)
+        if not otp.isdigit() or len(otp) != OTP_DIGITS:
+            message = f"Enter the {OTP_DIGITS}-digit OTP. The last entry was empty or not {OTP_DIGITS} digits."
+            continue
+        print(f"OTP received from the {source}; typing it.", flush=True)
+        box.press_sequentially(otp, delay=random.uniform(60, 140))
+        del otp
+        page.locator(OTP_SUBMIT_BUTTON).click()
+        status.write("otp-checking", "Checking the OTP…")
+        result = _otp_result(page)
+        if result == "ok":
+            return
+        if result == "unknown":
+            fail(page, config.OUTPUT_DIR, "after-otp", "HDFC did not confirm the OTP. Fetch again")
+        box.fill("")
+        wrong += 1
+        if wrong >= MAX_WRONG_OTPS:
+            raise ActionNeeded("Too many wrong codes; HDFC may block the login. Wait a while, then fetch again.")
+        message = "That code was refused. Enter the new code."
+
+
+def _otp_result(page: Page) -> str:
+    """"ok" once HDFC lets the user in, "wrong" when the code box stays with an
+    error, "unknown" after 45 s with neither."""
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        popups.check_login_blockers(page)
+        if "/retail-app/" in page.url or page.locator(_DASHBOARD_READY_SELECTOR).count():
+            return "ok"
+        if _shown(page, OTP_INPUT) and page.locator(LOGIN_ERRORS).count():
+            return "wrong"
+        page.wait_for_timeout(500)
+    return "unknown"
 
 
 def main() -> None:
