@@ -25,6 +25,34 @@ class PickSmsOnlyTest(unittest.TestCase):
         self.assertIsNone(login._pick_sms_only([]))
 
 
+class ChannelPopupTest(unittest.TestCase):
+    """The real "Get an OTP using:" markup: a hidden template and a visible copy share ids."""
+
+    def setUp(self):
+        from bs4 import BeautifulSoup
+        html = (Path(__file__).resolve().parent / "fixtures" / "hdfc_channel_popup.html").read_text(encoding="utf-8")
+        self.soup = BeautifulSoup(html, "html.parser")
+        self.dialog = self.soup.select_one("#bb-alert-dialog")
+
+    def test_ids_repeat_so_the_visible_copy_is_needed(self):
+        self.assertEqual(len(self.soup.select(login.CHANNEL_OPTIONS)), 2)
+        self.assertEqual(len(self.soup.select(login.GET_OTP_BUTTON)), 2)
+
+    def test_sms_only_label_is_the_sms_radio(self):
+        label = self.dialog.select_one(login.SMS_ONLY_LABEL)
+        self.assertIsNotNone(label)
+        self.assertNotIn("mail", label.get_text().lower())
+        self.assertEqual(self.dialog.select_one(login.SMS_ONLY_RADIO)["value"], "SMS")
+
+    def test_pick_sms_only_on_real_labels(self):
+        labels = [l.get_text() for l in self.dialog.select("#channel-selection-options label.radio-label")]
+        self.assertEqual(login._pick_sms_only(labels), 0)
+        self.assertEqual(login._pick_sms_only(list(reversed(labels))), 1)
+
+    def test_get_otp_button_text(self):
+        self.assertEqual(self.dialog.select_one(login.GET_OTP_BUTTON).get_text().strip(), "Get OTP")
+
+
 class SavedPageTest(unittest.TestCase):
     def setUp(self):
         if not SAVED_PAGE.exists():

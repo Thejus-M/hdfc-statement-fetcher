@@ -1,0 +1,17 @@
+<!-- HDFC "Please verify yourself" popup, from a saved login page (2026-12-07).
+     The hidden template and the visible copy share ids. Phone and email are masked placeholders. -->
+<div id="mfa-channel-selection-modal-body" hidden="">
+  <fieldset class="form-group" id="channel-selection-options">
+    <legend><label id="channel-selection-subLabel"></label></legend>
+  </fieldset>
+  <button id="mfa-get-otp-btn" class="btn mfa-channel-get-otp-btn">Get OTP </button>
+</div>
+<div id="bb-alert-dialog" role="alertdialog" class="modal fade show" style="display: block" aria-modal="true">
+  <fieldset class="form-group" id="channel-selection-options">
+    <legend class="d-flex justify-content-center mb-3"><label class="bb-text-regular-bold mb-0" id="channel-selection-subLabel">Get an OTP using:</label></legend>
+    <div class="channel-select-radio"><input type="radio" name="channels" id="channel-SMS" value="SMS" class="radio-item"><label for="channel-SMS" class="radio-label">SMS Mobile number *********000</label></div>
+    <div class="channel-select-radio"><input type="radio" name="channels" id="channel-BOTH" value="BOTH" class="radio-item"><label for="channel-BOTH" class="radio-label">SMS Mobile number *********000 and email address x*******0@example.com</label></div>
+  </fieldset>
+  <button id="mfa-get-otp-btn" class="btn bb-button-bar__button btn-primary mfa-channel-get-otp-btn">Get OTP </button>
+  <button id="mfa-cancel-btn" class="btn bb-button-bar__button btn-secondary mfa-channel-cancel-btn"> Cancel </button>
+</div>

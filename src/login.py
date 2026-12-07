@@ -394,8 +394,12 @@ def _wait_for_dashboard(page: Page) -> None:
 USERNAME_INPUT = "#username"
 PASSWORD_INPUT = "#password"
 LOGIN_BUTTON = "#kc-login"
-CHANNEL_POPUP = "#mfa-channel-selection-modal-body"
+# "Please verify yourself / Get an OTP using:". HDFC keeps a hidden template
+# (#mfa-channel-selection-modal-body[hidden]) and shows a copy in #bb-alert-dialog,
+# so ids repeat: always use the visible match.
 CHANNEL_OPTIONS = "#channel-selection-options"
+SMS_ONLY_RADIO = "#channel-SMS"                       # value=SMS; #channel-BOTH is SMS and email
+SMS_ONLY_LABEL = 'label[for="channel-SMS"]'
 GET_OTP_BUTTON = "#mfa-get-otp-btn"
 OTP_INPUT = "#otpValue"
 OTP_SUBMIT_BUTTON = "#otp-submit-btn"
@@ -405,9 +409,30 @@ MAX_WRONG_OTPS = 3
 OTP_WAIT_S = 300
 
 
-def _shown(page: Page, selector: str) -> bool:
+def _visible(page: Page, selector: str):
+    """The first visible match of `selector`, or None. HDFC repeats ids (a hidden
+    template and a visible copy), so the first match is often the hidden one."""
     loc = page.locator(selector)
-    return loc.count() > 0 and loc.first.is_visible()
+    for i in range(loc.count()):
+        with suppress(PlaywrightError):
+            if loc.nth(i).is_visible():
+                return loc.nth(i)
+    return None
+
+
+def _shown(page: Page, selector: str) -> bool:
+    return _visible(page, selector) is not None
+
+
+def _wait_visible(page: Page, selector: str, timeout_s: float):
+    """The first visible match of `selector` within `timeout_s` seconds, or None."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        found = _visible(page, selector)
+        if found is not None:
+            return found
+        page.wait_for_timeout(300)
+    return None
 
 
 def _open_password_page(page: Page) -> None:
@@ -483,7 +508,7 @@ def _after_password(page: Page) -> str:
             return "home"
         if _shown(page, OTP_INPUT):
             return "otp"
-        if _shown(page, CHANNEL_POPUP):
+        if _shown(page, CHANNEL_OPTIONS):
             return "channel"
         if _kavach_showing(page):
             return "kavach"
@@ -523,28 +548,46 @@ def _wait_for_next_screen(page: Page) -> None:
     """Waits until the SMS channel popup or the OTP box shows (15 s)."""
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        if _shown(page, CHANNEL_POPUP) or _shown(page, OTP_INPUT):
+        if _shown(page, CHANNEL_OPTIONS) or _shown(page, OTP_INPUT):
             return
         page.wait_for_timeout(300)
-    fail(page, config.OUTPUT_DIR, "after-otp-method", "HDFC did not show the SMS option or the OTP box after OTP was chosen")
+    seen = "the Verify It's You popup" if _kavach_showing(page) else "no known screen"
+    fail(page, config.OUTPUT_DIR, "after-otp-method",
+         f"HDFC did not show the SMS option or the OTP box after OTP was chosen (it shows {seen})")
 
 
 def _choose_sms_channel(page: Page) -> None:
-    """Picks the SMS-only option in HDFC's channel popup and asks for the OTP."""
+    """Picks "SMS Mobile number …" (SMS only, never SMS and email) in HDFC's
+    "Get an OTP using:" popup and presses Get OTP."""
     global _otp_requested
-    if not _shown(page, CHANNEL_POPUP):
+    if not _shown(page, CHANNEL_OPTIONS):
         _otp_requested = True               # HDFC sent the OTP without asking
         return
     dump(page, config.OUTPUT_DIR, "channel-popup")  # before the choice, for checking
-    # Each choice is a radio input; its text is the label around it (or its parent).
-    radios = page.locator("#mfa-channel-selection-modal-body:visible input[type=radio]")
-    labels = [radios.nth(i).evaluate("e => (e.closest('label') || e.parentElement).innerText") for i in range(radios.count())]
-    index = _pick_sms_only(labels)
-    if index is None:
-        fail(page, config.OUTPUT_DIR, "channel-sms",
-             "HDFC's popup has no SMS-only option (" + " | ".join(labels)[:120] + ")")
-    radios.nth(index).check(force=True)
-    page.locator(f"{GET_OTP_BUTTON}:visible").first.click()
+    label = _visible(page, SMS_ONLY_LABEL)
+    if label is not None:
+        label.click()
+        radio = _visible(page, SMS_ONLY_RADIO) or page.locator(SMS_ONLY_RADIO).last
+        with suppress(PlaywrightError):
+            if not radio.is_checked():
+                radio.check(force=True)
+    else:
+        # No #channel-SMS: read each visible radio's label text instead.
+        radios = page.locator(f"{CHANNEL_OPTIONS} input[type=radio]")
+        shown = [radios.nth(i) for i in range(radios.count()) if radios.nth(i).is_visible()
+                 or _shown(page, f'label[for="{radios.nth(i).get_attribute("id")}"]')]
+        labels = [r.evaluate("e => (document.querySelector(`label[for='${e.id}']`) || e.closest('label') "
+                             "|| e.parentElement).innerText") for r in shown]
+        index = _pick_sms_only(labels)
+        if index is None:
+            fail(page, config.OUTPUT_DIR, "channel-sms",
+                 "HDFC's popup has no SMS-only option (" + " | ".join(labels)[:120] + ")")
+        shown[index].check(force=True)
+    button = _wait_visible(page, GET_OTP_BUTTON, 10)
+    if button is None:
+        fail(page, config.OUTPUT_DIR, "get-otp", "HDFC's Get OTP button did not show")
+    page.wait_for_timeout(random.uniform(300, 700))
+    button.click()
     _otp_requested = True
     print("Asked HDFC for the OTP by SMS only.", flush=True)
 
@@ -552,10 +595,8 @@ def _choose_sms_channel(page: Page) -> None:
 def _enter_otp(page: Page, baseline: str) -> None:
     """Shows the OTP prompt, types the code (typed or from the SMS clipboard)
     and submits it. At most MAX_WRONG_OTPS wrong codes."""
-    box = page.locator(OTP_INPUT)
-    try:
-        box.wait_for(state="visible", timeout=30_000)
-    except PlaywrightTimeoutError:
+    box = _wait_visible(page, OTP_INPUT, 30)
+    if box is None:
         fail(page, config.OUTPUT_DIR, "otp-page", "HDFC's OTP box did not appear")
     print("OTP page saved:", dump(page, config.OUTPUT_DIR, "otp-page"), flush=True)  # before any digit is typed
     wrong = 0
@@ -579,10 +620,13 @@ def _enter_otp(page: Page, baseline: str) -> None:
         print(f"OTP received from the {source}; typing it.", flush=True)
         box.press_sequentially(otp, delay=random.uniform(60, 140))
         del otp
+        submit = _visible(page, OTP_SUBMIT_BUTTON)
         try:
-            page.locator(OTP_SUBMIT_BUTTON).click(timeout=10_000)
+            if submit is None:
+                raise PlaywrightTimeoutError("no visible Submit button")
+            submit.click(timeout=10_000)
         except PlaywrightTimeoutError:
-            box.press("Enter")              # the Submit button stayed disabled: Enter submits too
+            box.press("Enter")              # no Submit button, or it stayed disabled: Enter submits too
         status.write("otp-checking", "Checking the OTP…")
         result = _otp_result(page)
         if result == "ok":
