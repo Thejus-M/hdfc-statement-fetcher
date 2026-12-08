@@ -211,7 +211,9 @@ def fetch_creditcard_rows(
                 raw["date_text"], raw["description_text"], raw["amount_text"],
                 raw["dr_cr_text"], last4,
             )
-            if row_id in existing_ids:
+            # a row saved while the page showed no debit/credit mark has the id of an empty mark
+            plain = make_row_id(raw["date_text"], raw["description_text"], raw["amount_text"], "", last4)
+            if row_id in existing_ids or plain in existing_ids:
                 # Rows are listed by transaction date, but post late (card
                 # spends settle days later), so a new row can sit below a
                 # saved one. With `known_stop_before` (ISO date), saved rows

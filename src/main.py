@@ -31,7 +31,7 @@ from .fetch_savings import fetch_savings_balance, fetch_savings_last4, fetch_sav
 from . import status
 from .guard import ActionNeeded, FetchError, run_main
 from .login import ensure_logged_in
-from .parse_rows import normalize_row
+from .parse_rows import make_row_id, normalize_row
 
 CUTOFF_DAYS = 90
 # HDFC_FULL_HISTORY=1 (the hdfc-fetch-all command): read every row HDFC still
@@ -313,6 +313,7 @@ def _rows(raws: list[dict], account_type: str, last4: str, card_name: str = "", 
     seen: dict[str, int] = {}
     out = []
     known = _known_marks(last4) if account_type == "credit" else {}
+    saved = _saved_raw_ids("credit", last4) if account_type == "credit" else set()
     unmarked = 0
     for k, r in enumerate(raws):
         if account_type == "credit" and not (r.get("dr_cr_text") or "").strip():
@@ -325,6 +326,10 @@ def _rows(raws: list[dict], account_type: str, last4: str, card_name: str = "", 
         row = normalize_row(**{f: r[f] for f in ("date_text", "description_text", "amount_text", "dr_cr_text",
                                                  "closing_balance_text") if f in r},
                             account_type=account_type, last4=last4)
+        # saved while the page showed no mark: keep that id, or the row counts as "new" on every run
+        plain = make_row_id(r.get("date_text"), r.get("description_text"), r.get("amount_text"), "", last4)
+        if account_type == "credit" and plain in saved and row["rawStatementRowId"] not in saved:
+            row["id"], row["rawStatementRowId"] = f"hdfc-{plain}", plain
         n = seen.get(row["id"], 0)
         seen[row["id"]] = n + 1
         if n:
