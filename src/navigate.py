@@ -293,22 +293,42 @@ SETTLED_TAB_BUTTON = 'bb-credit-card-unbilled-tabs button:has(span:text-is("Sett
 UNSETTLED_TAB_BUTTON = 'bb-credit-card-unbilled-tabs button:has(span:text-is("Unsettled"))'
 
 
+# HDFC's own fault page inside a tab ("Sorry! It's not you, it's the system.", 2026-12-08).
+UNAVAILABLE = "bb-alert-ui:has-text('temporarily unavailable'), :text('temporarily unavailable')"
+
+
 def _switch_sub_tab(page: Page, selector: str, label: str, ready: str) -> bool:
     """Clicks a sub-tab, then waits until it is the active one and its
-    table (or its empty-state alert) shows. False if the tab isn't there."""
+    table (or its empty-state alert) shows. False if the tab isn't there.
+    HDFC's "temporarily unavailable" gets one more try through the other
+    sub-tab, then a FetchError: it costs this card only, not the run."""
     if page.locator(selector).count() == 0:
         return False
-    _click(page, selector)
-    try:
-        page.wait_for_function(
-            """label => [...document.querySelectorAll('bb-credit-card-unbilled-tabs button')]
-                .some(b => b.classList.contains('active') && b.innerText.trim() === label)""",
-            arg=label, timeout=15_000)
-        page.wait_for_selector(ready, timeout=20_000)
-    except PlaywrightTimeoutError:
-        _dump_and_raise(page, f"debug_{label.lower()}_tab.html",
-                        f"The card's {label} tab didn't open (or its table never showed).")
-    return True
+    other = UNSETTLED_TAB_BUTTON if selector == SETTLED_TAB_BUTTON else SETTLED_TAB_BUTTON
+    for attempt in (1, 2):
+        _click(page, selector)
+        timed_out = False
+        try:
+            page.wait_for_function(
+                """label => [...document.querySelectorAll('bb-credit-card-unbilled-tabs button')]
+                    .some(b => b.classList.contains('active') && b.innerText.trim() === label)""",
+                arg=label, timeout=15_000)
+            page.wait_for_selector(f"{ready}, {UNAVAILABLE}", timeout=20_000)
+        except PlaywrightTimeoutError:
+            timed_out = True
+        # checked even when "ready": the fault is also a bb-alert-ui, which read as "no rows"
+        if page.locator(UNAVAILABLE).count() == 0:
+            if timed_out:
+                _dump_and_raise(page, f"debug_{label.lower()}_tab.html",
+                                f"The card's {label} tab didn't open (or its table never showed).")
+            return True
+        if attempt == 1:
+            page.wait_for_timeout(5_000)
+            if page.locator(other).count():
+                _click(page, other)
+                page.wait_for_timeout(2_000)
+    from .guard import FetchError
+    raise FetchError(f"HDFC says its {label} page is temporarily unavailable. Try again later.")
 
 
 def open_settled_tab(page: Page) -> None:
